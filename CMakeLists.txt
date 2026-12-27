@@ -7,14 +7,14 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "toolchain")
 endif()
 
-project(StartScreenPlus VERSION 2.0 LANGUAGES C CXX ASM)
+project(StartScreenPlus VERSION 2.0.1 LANGUAGES C CXX ASM)
 include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 add_executable(StartScreenPlus src/main.cpp src/cover_image.cpp src/notify_panel.cpp src/peel.cpp src/updater.cpp src/migrate.cpp src/config_edit.cpp
     src/m4a.cpp src/music_import.cpp src/mode_icons.cpp
     src/settings.cpp src/settings_file.cpp src/settings_page.cpp src/wallpaper.cpp src/wallpaper_passcode.cpp
     src/home_picture.cpp src/home_picture_file.cpp src/home_picture_read.cpp src/home_wave.cpp
-    src/own_picture.cpp src/picture_p8.cpp src/picture_page.cpp
+    src/own_picture.cpp src/big_png.cpp src/picture_p8.cpp src/picture_page.cpp
     third_party/picojpeg/picojpeg.c
     third_party/uzlib/tinflate.c third_party/uzlib/adler32.c third_party/uzlib/crc32.c
     src/sysmem_stub.S)
@@ -185,13 +185,25 @@ add_custom_command(OUTPUT ${OWN_PICTURE_TEST}
     VERBATIM)
 add_custom_target(check_own_picture ALL COMMAND ${OWN_PICTURE_TEST} DEPENDS ${OWN_PICTURE_TEST} VERBATIM)
 
+# Every make: a big PNG, read a row at a time.
+set(BIG_PNG_TEST ${CMAKE_CURRENT_BINARY_DIR}/test_big_png)
+add_custom_command(OUTPUT ${BIG_PNG_TEST}
+    COMMAND ${HOST_CXX} -std=c++17 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -I${CMAKE_SOURCE_DIR}/src -I${CMAKE_SOURCE_DIR}/third_party/uzlib
+            ${CMAKE_SOURCE_DIR}/tests/own_picture/test_big_png.cpp ${CMAKE_SOURCE_DIR}/src/big_png.cpp
+            -x c -std=gnu11 -w ${CMAKE_SOURCE_DIR}/third_party/uzlib/tinflate.c ${CMAKE_SOURCE_DIR}/third_party/uzlib/adler32.c
+            ${CMAKE_SOURCE_DIR}/third_party/uzlib/crc32.c -o ${BIG_PNG_TEST}
+    DEPENDS ${CMAKE_SOURCE_DIR}/src/big_png.cpp ${CMAKE_SOURCE_DIR}/src/big_png.h ${CMAKE_SOURCE_DIR}/tests/own_picture/test_big_png.cpp
+    VERBATIM)
+add_custom_target(check_big_png ALL COMMAND ${BIG_PNG_TEST} DEPENDS ${BIG_PNG_TEST} VERBATIM)
+
 # Every make: the first start screen after a restart comes up with the picture.
 set(START_TEST ${CMAKE_CURRENT_BINARY_DIR}/test_start)
 add_custom_command(OUTPUT ${START_TEST}
     COMMAND ${HOST_CXX} -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${CMAKE_SOURCE_DIR}/tests/wallpaper/fake -I${CMAKE_SOURCE_DIR}/tests/migrate/fake -I${CMAKE_SOURCE_DIR}/src
             ${CMAKE_SOURCE_DIR}/tests/wallpaper/test_start.cpp -o ${START_TEST}
-    DEPENDS ${CMAKE_SOURCE_DIR}/src/wallpaper.cpp ${CMAKE_SOURCE_DIR}/src/wallpaper.h ${CMAKE_SOURCE_DIR}/src/settings.h
+    DEPENDS ${CMAKE_SOURCE_DIR}/src/wallpaper.cpp ${CMAKE_SOURCE_DIR}/src/peel_fit.h ${CMAKE_SOURCE_DIR}/src/wallpaper.h ${CMAKE_SOURCE_DIR}/src/settings.h
             ${CMAKE_SOURCE_DIR}/src/own_picture.h ${CMAKE_SOURCE_DIR}/src/home_picture_file.h
             ${CMAKE_SOURCE_DIR}/tests/wallpaper/test_start.cpp ${CMAKE_SOURCE_DIR}/tests/wallpaper/fake/paf.h
             ${CMAKE_SOURCE_DIR}/tests/migrate/fake/vita.h

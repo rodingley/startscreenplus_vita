@@ -17,5 +17,7 @@ void wallpaperPasscodeTick(paf::graph::Surface* picture);
 void wallpaperPasscodeScreen();
 // Once ScePaf has loaded: sees the passcode screen open.
 void wallpaperWatchPasscode();
+// The page under the start screen is open and has the picture.
+bool wallpaperPasscodeUnder();
 // The passcode screen is up with the picture: don't free or replace it.
 bool wallpaperPasscodeShowing();

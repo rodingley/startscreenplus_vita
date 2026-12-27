@@ -2,13 +2,18 @@
 // src/wallpaper.cpp itself, with PAF, the files, the clock and SceShell's threads
 // made up here. Sony's setup of the start screen puts its own blue there; as
 // wallpaperScreen returns, still inside that setup, ours has to be there.
+// And with a photo of the user's own on the start screen, where each of its
+// pixels then lies (src/peel_fit.h; 2.0 showed it stretched).
 #include <algorithm>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
 
+#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "vita.h"
 
@@ -53,7 +58,13 @@ char g_power, g_blue;
 void* make(uint32_t n) { return calloc(1, n); }
 int addRef(void* s) { return ++g_refs[s]; }
 int release(void* s) { return --g_refs[s]; }
-void surface(void* self, int, int, int, int, int, void* pixels, int, int, int) { g_over[self] = {(uint8_t*)pixels, 0}; }
+std::map<void*, std::pair<int, int>> g_sides;
+void surface(void* self, int w, int h, int, int, int, void* pixels, int, int, int) {
+    g_over[self] = {(uint8_t*)pixels, 0};
+    g_sides[self] = {w, h};
+    ((float*)self)[12] = ((float*)self)[13] = 1;
+}
+float g_page[4] = {0, 0, 1, 1};  // the part of its texture the start screen is
 void clut(void* self, int, void* palette, int) { g_palettes[self] = palette; }
 int attach(Surface* s, SurfaceCLUT* const* c) { return g_over[s].second = (uint32_t)(uintptr_t)g_palettes[*c], 0; }
 void* page(const Surface* s, int) { return g_over[(void*)s].first; }
@@ -113,7 +124,7 @@ void restart(int setting) {
     g_asked = 0;
     g_behindNow = NULL;
     g_job = JOB_NONE;
-    g_whole = g_behind = NULL;
+    g_whole = g_behind = g_fitted = NULL;
     g_clut = NULL;
     g_memory = NULL;
     g_taken.clear();
@@ -133,10 +144,16 @@ void restart(int setting) {
 
 void logLine(const char*, ...) {}
 bool peelMoving() { return false; }
+bool peelPart(float* part) {
+    memcpy(part, g_page, sizeof(g_page));
+    return true;
+}
 int homePictureMade() { return 0; }
 void wallpaperPasscodeTick(paf::graph::Surface*) {}
 void wallpaperPasscodeScreen() {}
+bool g_under;  // the page under the start screen has the picture
 bool wallpaperPasscodeShowing() { return false; }
+bool wallpaperPasscodeUnder() { return g_under; }
 int settingsWallpaper() { return g_setting; }
 int settingsRead(Settings& s) {
     memset(&s, 0, sizeof(s));
@@ -176,6 +193,71 @@ int taiGetModuleExportFunc(const char*, uint32_t, uint32_t nid, uintptr_t* fn) {
     g_asked++;
     *fn = k.at(nid);
     return 0;
+}
+
+// The part SceShell gives of a photo of w x h (3.65: 0x23B67E to 0x23B7A8).
+void photo(int w, int h) {
+    int tw = 4, th = 4;
+    while (tw < w) tw *= 2;
+    while (th < h) th *= 2;
+    float cw = (float)w, ch = (float)h;
+    if (cw / 30 < ch / 17) ch = (float)(int)(cw / 30 * 17);
+    else if (cw / 30 > ch / 17) cw = (float)(int)(ch / 17 * 30);
+    g_page[0] = (w - cw) / 2 / tw;
+    g_page[2] = cw / tw;
+    const float top = (h - ch) / 2 / th, tall = ch / th;
+    g_page[1] = top + tall / 17;
+    g_page[3] = tall - tall / 17;
+}
+
+// Where the screen's pixel x, y (y from under the status bar) is taken from in
+// our picture, as PAF draws it: the page's part of 0 to 1, times the scale.
+void from(float x, float y, float* px, float* py) {
+    const float* const scale = (const float*)g_behindNow + 12;
+    const std::pair<int, int> side = g_sides[(void*)g_behindNow];
+    const int first = (int)(g_over[(void*)g_behindNow].first - (g_memory + kPalette)) / 960;
+    *px = (g_page[0] + x / 960 * g_page[2]) * scale[0] * side.first;
+    *py = (g_page[1] + y / 512 * g_page[3]) * scale[1] * side.second + first;
+}
+
+void photos() {
+    printf("wallpaper: a photo on the start screen\n");
+    // Sizes Sony's Settings app makes of photos: 30:17, 4:3, 16:9, upright, square, small, very wide.
+    static const int kPhotos[][2] = {{960, 544}, {960, 720}, {967, 544}, {960, 1706}, {960, 960}, {640, 480}, {480, 272}, {1024, 512}, {1269, 544}};
+    restart(WALLPAPER_OWN);
+    g_refs.clear();
+    ticksTo(13 * kSecond);
+    setUp();
+    for (auto& p : kPhotos) {
+        photo(p[0], p[1]);
+        tick();
+        float x0, y0, x1, y1, xm, ym;
+        from(0, 0, &x0, &y0);
+        from(960, 512, &x1, &y1);
+        from(480, 256, &xm, &ym);
+        const float across = (x1 - x0) / 960, down = (y1 - y0) / 512, extra = 1 + 2 * g_page[0] / g_page[2];
+        char what[120];
+        snprintf(what, sizeof(what), "%d x %d: from %.1f %.1f to %.1f %.1f", p[0], p[1], x0, y0, x1, y1);
+        check(fabsf(across - down) < 0.0005f && fabsf(xm - 480) < 0.6f && fabsf(ym - 288) < 0.6f && fabsf(across * extra - 1) < 0.0005f &&
+                  x0 > -0.6f && x1 < 960.6f && y0 > 31.4f && y1 < 544.6f && ours() && g_taken.size() == 1,
+              what);
+    }
+    g_page[0] = g_page[1] = 0, g_page[2] = g_page[3] = 1;
+    tick();
+    check(g_behindNow == g_behind, "as it is again with a theme");
+    g_page[2] = NAN;
+    tick();
+    check(g_behindNow == g_behind, "and with a part that makes no sense");
+    g_page[2] = 1;
+    photo(960, 720);
+    tick();
+    check(g_behindNow == g_fitted, "a photo again");
+    wallpaperGone();
+    ticksTo(fake::now + 7 * kSecond);
+    check(!ours() && g_taken.empty() && !g_fitted, "all of it given back once the start screen has gone");
+    for (auto& r : g_refs)
+        if (r.second && r.first != &g_blue) check(false, "a surface still held");
+    g_page[0] = g_page[1] = 0, g_page[2] = g_page[3] = 1;
 }
 
 int main() {
@@ -237,12 +319,22 @@ int main() {
         ticksTo(fake::now + 100 * kMs);
         check(ours(), "and read for one that does");
     }
+    photos();
+    printf("wallpaper: the peel's end\n");
+    restart(WALLPAPER_OWN);
+    ticksTo(13 * kSecond);
+    setUp();
+    ticksTo(20 * kSecond);
+    check(!wallpaperStays(), "the page grows as Sony's does over anything else");
+    g_under = true;
+    check(ours() && wallpaperStays(), "and stays where it is over the same picture");
     printf("wallpaper: Default\n");
     restart(WALLPAPER_DEFAULT);
     ticksTo(13 * kSecond);
     setUp();
     ticksTo(20 * kSecond);
     check(!ours() && !g_asked && g_taken.empty() && fake::threads.empty(), "nothing looked up, read or changed");
+    check(!wallpaperStays(), "and Sony's ending as it is");
     if (g_failed) printf("wallpaper_start: %d check(s) FAILED\n", g_failed);
     return g_failed != 0;
 }

@@ -27,6 +27,14 @@
  * Giving it PAD_ESCAPE makes the start screen peel on the same hold, with
  * PAF's own animation and timing, and everything after it is Sony's.
  *
+ * Once peeled, PAF hides the page turn in 600 ms: it comes 200 nearer in the
+ * first 300 (all of it, the picture behind too: 24% bigger) and fades from 270
+ * to 570 (libpaf 0x1016E2, the same on every firmware). Under it is Sony's page
+ * with the same blue (wallpaper_passcode.cpp): with a picture on both, it was seen
+ * twice, big and at its size. Then its coming nearer is taken away (still) and
+ * it only fades. Showing a page turn again starts from its own place (0x1013D6),
+ * whatever this left.
+ *
  * Ours: the keycode is given only while the back button is up and nothing
  * else is held (no other button, no finger on the screen), and is never
  * changed while the back button is down, so a hold only counts when the back
@@ -50,9 +58,11 @@
 #include <paf.h>
 
 #include "notify_panel.h"
+#include "paf_call.h"
 #include "settings.h"
 
 #include "peel.h"
+#include "wallpaper.h"
 
 void logLine(const char* fmt, ...);
 
@@ -68,12 +78,18 @@ PeelPafFn g_peelPaf[] = {
     {"Widget::SetKeycode", 0x073F8C68, 0x21125870, 0},  // SceShell's own import
     {"Widget::ClearKeycode", 0x073F8C68, 0x164BFFA5, 0},  // SceShell's own import
     {"Handler::AddEventListener", 0x073F8C68, 0xFB7FE189, 0},
+    {"Widget::SetPos", 0x073F8C68, 0xE29AB31F, 0},
 };
-enum { PEEL_SET_KEYCODE, PEEL_CLEAR_KEYCODE, PEEL_ADD_LISTENER };
+enum { PEEL_SET_KEYCODE, PEEL_CLEAR_KEYCODE, PEEL_ADD_LISTENER, PEEL_SET_POS };
 
 typedef int (*KeycodeFn)(paf::ui::Widget*, uint32_t);
 typedef int (*AddListenerFn)(paf::ui::Handler*, int, paf::ui::EventListener*, bool);
 typedef const char* (*TypeNameFn)(const paf::ui::Widget*);
+// (math::v4 const&, Timer*, int32_t id, int32_t opt, float delay, AnimCB, void*)
+typedef int (*SetPosFn)(paf::ui::Widget*, const float*, void*, int, int, float, void*, void*) SONY_FLOATS;
+struct WidgetPlace : paf::ui::Widget {
+    const float* pos() const { return (const float*)&m_pos; }
+};
 
 const uint32_t kPadEscape = 0x20;  // paf::inputdevice::pad PAD_ESCAPE: the back button
 
@@ -102,6 +118,10 @@ const PeelFw kPeelFw[] = {
 };
 const uint8_t kStoreBytes[4] = {0xC8, 0xF8, 0x24, 0x70};  // str.w r7, [r8, #0x24]
 const uint32_t kPageTurnAt = 0x24;
+// Where SceShell writes the part of the page's texture that shows (3.65:
+// 0x23B7B2 to 0x23B7C2): the page turn's drawn object, what it is drawn with,
+// and four floats there.
+const uint32_t kTurnObj = 0x2F0, kTurnDrawn = 0x70, kTurnPart = 0x30;
 
 // ── The lock's own state, read for the log only ────────────────────────────
 // SceShell's function that sets the lock's state (3.65 0x23497C; 0 is the start
@@ -295,9 +315,16 @@ char g_turnMarkerMem[4][sizeof(TurnMarker)] __attribute__((aligned(8)));
 // Whether it is being peeled, or springs back.
 bool g_moving;
 SceInt64 g_moveSince, g_moveEnds;  // g_moveEnds: 0 while the finger or button still leads
+float g_restZ;                     // how near the page was before it began
+bool g_peeled;                     // peeled, over the same picture: kept where it is
+int g_kept, g_nearest;             // times it was put back, and how near it had come at most
 
 void moveBegins() {
-    if (!g_moving) g_moveSince = sceKernelGetProcessTimeWide();
+    if (!g_moving) {
+        g_moveSince = sceKernelGetProcessTimeWide();
+        if (g_turn) g_restZ = ((const WidgetPlace*)g_turn)->pos()[2];
+    }
+    g_peeled = false;
     g_moving = true;
     g_moveEnds = 0;
     logHold(LOG_PEEL, true);
@@ -305,12 +332,27 @@ void moveBegins() {
 // Sony's animation still runs after the event: the lines wait for it too.
 void moveEnds() { g_moveEnds = sceKernelGetProcessTimeWide() + 700000; }
 
+// Before it is drawn any nearer, and again if PAF moves it after.
+void still() {
+    if (!g_peeled || !g_turn) return;
+    const float* at = ((const WidgetPlace*)g_turn)->pos();
+    const float nearer = at[2] - g_restZ;
+    if (g_kept && nearer > -0.01f && nearer < 0.01f) return;
+    if ((int)nearer > g_nearest) g_nearest = (int)nearer;
+    g_kept++;
+    const float v[4] __attribute__((aligned(16))) = {at[0], at[1], g_restZ, at[3]};
+    ((SetPosFn)g_peelPaf[PEEL_SET_POS].fn)(g_turn, v, NULL, 0x10000 /* ANIM_MOVE */, 0, 0.0f, NULL, NULL);
+}
+
 void moveTick() {
     if (!g_moving) return;
+    still();
     const SceInt64 now = sceKernelGetProcessTimeWide();
     // Over, or 5 s with no end seen: never left holding the log.
     if ((g_moveEnds && now > g_moveEnds) || now - g_moveSince > 5000000) {
         g_moving = false;
+        if (g_peeled) logLine("peel: over the same picture, kept still (put back %d times, at most %d of 200 nearer)", g_kept, g_nearest);
+        g_peeled = false;
         logHold(LOG_PEEL, false);
     }
 }
@@ -325,6 +367,9 @@ void onTurnEvent(int32_t id, paf::ui::Handler*, paf::ui::Event*, void*) {
         break;
     case 3:
         moveEnds();
+        g_peeled = wallpaperStays();
+        g_kept = g_nearest = 0;
+        still();
         if (button) logLine("peel: peeled by the button after %d ms: Sony unlocks (passcode screen if set)", ms);
         else logLine("peel: peeled by a finger: Sony unlocks (passcode screen if set)");
         break;
@@ -383,6 +428,16 @@ void peelStartScreen(uint32_t lockObj) {
 }
 
 bool peelMoving() { return g_moving; }
+
+bool peelPart(float* part) {
+    if (!g_turn) return false;
+    const uint32_t obj = *(const uint32_t*)((uint32_t)g_turn + kTurnObj);
+    if (obj < 0x80000000u || obj >= 0xA0000000u || (obj & 3)) return false;
+    const uint32_t drawn = *(const uint32_t*)(obj + kTurnDrawn);
+    if (drawn < 0x80000000u || drawn >= 0xA0000000u || (drawn & 3)) return false;
+    sceClibMemcpy(part, (const void*)(drawn + kTurnPart), 4 * sizeof(float));
+    return true;
+}
 bool lockScreenOff() { return g_screenOff; }
 
 void peelTick() {

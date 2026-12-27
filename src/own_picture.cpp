@@ -13,6 +13,10 @@
  * its own, in a memory block allocated here first: PAF's heap stops the app
  * when it can't have its memory, this just says so in the log.
  *
+ * PAF makes a picture with a palette whole, at its own size, and Settings is
+ * stopped when that is more than there is memory for (2.0: a 1920 x 1080 PNG in
+ * 256 colours). So a big PNG is read by big_png.cpp instead, a row at a time.
+ *
  * While it works, it does what Sony's own picker does: its thread has the
  * priority of PAF's job threads, which run Sony's (0x81053DA2 in libpaf), the
  * Vita doesn't go to sleep by itself (0x81119878, 0x81119882), and "Please
@@ -35,6 +39,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "big_png.h"
 #include "own_picture.h"
 #include "picture_p8.h"
 
@@ -199,6 +204,19 @@ void release(Block& b) {
     b.base = NULL;
 }
 
+// Sony's page asks for 8 MB more for the app, once as long as Settings runs
+// (0x8111411A). It is the Vita's memory, and it stays taken, so it's only asked
+// for here when something doesn't fit without it.
+bool allocateMore(Block& b, const char* name, int size) {
+    static bool more;
+    if (allocate(b, name, size)) return true;
+    if (more) return false;
+    const int rc = sceAppMgrGrowMemory(8 << 20, 1);
+    more = rc >= 0;
+    if (!more) logLine("own picture: no more memory to be had (0x%08X)", (unsigned)rc);
+    return more && allocate(b, name, size);
+}
+
 // ── The picture that was picked ─────────────────────────────────────────────
 const int kInfoSize = 0x570;  // what Sony's Settings app gives it
 union {
@@ -256,7 +274,7 @@ uint32_t wrongWithIt() {
 }
 
 // The picture's pixels made into the file, in out. heap is a PAF HeapAllocator.
-bool decode(void* heap, uint8_t* out, void* work) {
+bool decode(void* heap, int64_t heapSize, uint8_t* out, void* work) {
     typedef void (*OpenFn)(Image*, const char*, void*, int, int64_t, uint32_t);
     typedef void (*ExtentFn)(Extent*, const void*);
     Image image = {NULL, NULL};
@@ -272,7 +290,11 @@ bool decode(void* heap, uint8_t* out, void* work) {
     const int mode = paf<int (*)(const void*)>(IMG_MODE)(image.object);
     ownPictureDecodeSize(whole.width, whole.height, g_info.s.orientation, &want.width, &want.height);
     bool ok = false;
-    if (whole.width > 0 && whole.height > 0) {
+    // What it takes made whole: its own pixels and four bytes for each.
+    if (mode != kRgba && (int64_t)whole.width * whole.height * 5 > heapSize * 3 / 4) {
+        logLine("own picture: too big to be made whole: %d x %d, mode %d", whole.width, whole.height, mode);
+        g_wrong = WRONG_MEMORY;
+    } else if (whole.width > 0 && whole.height > 0) {
         if (mode != kRgba) {
             Image rgba = {NULL, NULL};
             paf<void (*)(Image*, void*, int, int)>(IMG_CONVERT)(&rgba, image.object, kRgba, 0);
@@ -314,47 +336,78 @@ bool decode(void* heap, uint8_t* out, void* work) {
     return ok;
 }
 
+// ── A big PNG ───────────────────────────────────────────────────────────────
+int readFile(void* fd, uint32_t at, void* to, uint32_t n) { return sceIoPread(*(const SceUID*)fd, to, n, at); }
+
+// Pixels from which big_png.cpp reads it: as many PAF still makes with ease.
+const int kBigPng = 1000000;
+
+// 1 made, 0 not one of those (PAF's then), under 0 it is one and wasn't made.
+int makeBigPng(uint8_t* out, void* work) {
+    if (g_info.s.orientation > 1) return 0;
+    SceUID fd = sceIoOpen(g_info.s.path, SCE_O_RDONLY, 0);
+    if (fd < 0) return 0;
+    const PngFile file = {readFile, &fd};
+    int w = 0, h = 0, made = 0;
+    if (bigPngSize(file, &w, &h) && w >= kBigPngW && h >= kBigPngH && (int64_t)w * h > kBigPng) {
+        Block b;
+        if (allocateMore(b, "StartScreenPlusPng", kBigPngSize + kBigPngWork)) {
+            uint8_t* const pixels = (uint8_t*)b.base;
+            made = bigPngRead(file, pixels, pixels + kBigPngSize) ? 1 : -1;
+            const RgbaPicture p = {pixels, kBigPngW, kBigPngH, kBigPngW * 4, 1};
+            if (made > 0 && !makeOwnPicture(p, out, work)) made = -1;
+            release(b);
+            if (made < 0) g_wrong = WRONG_DATA;
+        } else {
+            made = -1;
+            g_wrong = WRONG_MEMORY;
+            logLine("own picture: no memory for the PNG (0x%08X)", (unsigned)b.uid);
+        }
+        logLine("own picture: PNG of %d x %d read a row at a time: %s", w, h, made > 0 ? "made" : "not made");
+    }
+    sceIoClose(fd);
+    return made;
+}
+
 bool makeFile() {
     Block own, heap;
     g_wrong = WRONG_OTHER;
-    if (!allocate(own, "StartScreenPlusPicture", kOwnPictureSize + kPictureWork)) {
+    if (!allocateMore(own, "StartScreenPlusPicture", kOwnPictureSize + kPictureWork)) {
         g_wrong = WRONG_MEMORY;
         logLine("own picture: no memory (0x%08X)", (unsigned)own.uid);
         return false;
     }
-    // Sony's job has 10 MB, after asking for 8 MB more for the app. That is
-    // only asked for here when it's needed, and as Sony's page does (0x8111411A)
-    // once as long as Settings runs: it is the Vita's memory, and it stays taken.
-    static bool more;
-    static const int kSizes[] = {10 << 20, 10 << 20, 8 << 20, 6 << 20};
-    int size = 0;
-    for (int i = 0; i < 4 && !size; i++) {
-        if (i == 1 && !more) {
-            const int rc = sceAppMgrGrowMemory(8 << 20, 1);
-            more = rc >= 0;
-            if (!more) logLine("own picture: no more memory to be had (0x%08X)", (unsigned)rc);
-        }
-        if (allocate(heap, "StartScreenPlusDecode", kSizes[i])) size = kSizes[i];
+    // Where the Photos app's own pictures are read through.
+    char mount[16];
+    sceClibMemset(mount, 0, sizeof(mount));
+    const int mounted = sceAppMgrAppDataMount(100, mount);
+    if (mounted < 0) logLine("own picture: photos not mounted (0x%08X)", (unsigned)mounted);
+    const int png = makeBigPng((uint8_t*)own.base, (uint8_t*)own.base + kOwnPictureSize);
+    if (png) {
+        if (mounted >= 0) sceAppMgrUmount(mount);
+        const bool saved = png > 0 && save((const uint8_t*)own.base, kOwnPictureSize);
+        release(own);
+        return saved;
     }
+    // Sony's job has 10 MB.
+    static const int kSizes[] = {10 << 20, 8 << 20, 6 << 20};
+    int size = 0;
+    for (int i = 0; i < 3 && !size; i++)
+        if (allocateMore(heap, "StartScreenPlusDecode", kSizes[i])) size = kSizes[i];
     bool ok = false;
     if (size) {
-        // Where the Photos app's own pictures are read through.
-        char mount[16];
-        sceClibMemset(mount, 0, sizeof(mount));
-        const int mounted = sceAppMgrAppDataMount(100, mount);
-        if (mounted < 0) logLine("own picture: photos not mounted (0x%08X)", (unsigned)mounted);
         uint32_t object[kHeapObject / 4];
         sceClibMemset(object, 0, sizeof(object));
         paf<void (*)(void*, void*, uint32_t, const char*, const void*)>(HEAP_MAKE)(object, heap.base, size,
                                                                                    "StartScreenPlusDecode", NULL);
-        ok = decode(object, (uint8_t*)own.base, (uint8_t*)own.base + kOwnPictureSize);
+        ok = decode(object, size, (uint8_t*)own.base, (uint8_t*)own.base + kOwnPictureSize);
         paf<void (*)(void*)>(HEAP_END)(object);
-        if (mounted >= 0) sceAppMgrUmount(mount);
         release(heap);
     } else {
         logLine("own picture: no memory to decode it (0x%08X)", (unsigned)heap.uid);
         g_wrong = WRONG_MEMORY;
     }
+    if (mounted >= 0) sceAppMgrUmount(mount);
     ok = ok && save((const uint8_t*)own.base, kOwnPictureSize);
     release(own);
     return ok;

@@ -13,6 +13,8 @@
  *   of 32 that stays closed (0x23BA72), its picture drawn over all of it: a
  *   picture of the whole screen is lined up when its first 32 rows are left
  *   out, and the passcode screen shows the same picture whole.
+ *   With a photo of the user's own on the start screen it would be stretched:
+ *   peel_fit.h.
  *
  * The picture is a file made in Settings (own_picture.p8) or from the home
  * screen (wallpaper_home.p8): 8 bits a pixel with a palette, twice, one after the other, 960 x 544 and 480 x 272.
@@ -46,6 +48,7 @@
 #include "home_picture_file.h"
 #include "own_picture.h"
 #include "peel.h"
+#include "peel_fit.h"
 #include "settings.h"
 #include "wallpaper.h"
 #include "wallpaper_passcode.h"
@@ -113,6 +116,7 @@ template <class F>
 F paf_(int i) { return (F)g_wallPaf[i].fn; }
 
 const uint32_t kSurfaceSize = 148, kClutSize = 40;  // what Sony's code asks for each
+const uint32_t kSurfaceScale = 0x30;                 // in a Surface: two floats (libpaf 3.65: 0x8108A1B6, 0x810CAF84)
 const int kIndex8 = 22, kRgba8888 = 4, kLinear = 1;  // ImageMode, ImageMode, ImageOrder
 const int kMainMemory = 0, kVideoMemory = 1;         // GraphMem::DeviceType: uncached main memory, CDRAM
 const uint32_t kPowerBlue = 0xCA707736;              // power_manage_plugin: Sony's blue
@@ -164,6 +168,8 @@ bool g_active;          // something wanted, loaded or loading
 bool g_screen;          // the start screen is up
 int g_want = WALLPAPER_DEFAULT, g_have = WALLPAPER_DEFAULT;
 Surface *g_whole, *g_behind;  // the picture whole, and without the status bar's rows
+Surface* g_fitted;            // and as the page turn needs it with a photo on the start screen
+float g_part[4];              // the part of that photo g_fitted is for
 SurfaceCLUT* g_clut;
 bool g_shown;           // g_behind is PAF's picture behind the page turns
 bool g_backSaid;
@@ -307,7 +313,8 @@ int holders(Surface* s) {
     return paf_<RefFn>(W_RELEASE)(s);
 }
 
-Surface* surfaceOver(int w, int h, uint8_t* pixels) {
+// scale: across and down, NULL for its own.
+Surface* surfaceOver(int w, int h, uint8_t* pixels, const float* scale = NULL) {
     void* mem = paf_<NewFn>(W_NEW)(kSurfaceSize);
     if (!mem) return NULL;
     // Linear, one page, one level; a line is the width (a multiple of 8).
@@ -317,9 +324,17 @@ Surface* surfaceOver(int w, int h, uint8_t* pixels) {
     const int rc = paf_<AttachFn>(W_ATTACH)(s, &g_clut);
     // The GPU's own words, as sceGxmTextureGetData and GetPalette read them.
     const uint32_t* t = paf_<RawFn>(W_RAW)(s);
+    // How much of the texture is the picture: all of it, as the lines have no
+    // more in them. PAF takes it from here each time it draws the page turn.
+    float* const all = (float*)((uint8_t*)s + kSurfaceScale);
     if (rc >= 0 && paf_<PagePtrFn>(W_PAGE_PTR)(s, 0) == pixels && t && (t[2] & ~3u) == (uint32_t)(uintptr_t)pixels &&
-        t[3] << 6 == (uint32_t)(uintptr_t)g_memory)
+        t[3] << 6 == (uint32_t)(uintptr_t)g_memory && (!scale || (all[0] == 1 && all[1] == 1))) {
+        if (scale) {
+            all[0] = scale[0];
+            all[1] = scale[1];
+        }
         return s;
+    }
     logLine("wallpaper: PAF didn't take the %dx%d picture (0x%08X), Sony's blue stays", w, h, (unsigned)rc);
     paf_<RefFn>(W_RELEASE)(s);
     return NULL;
@@ -330,8 +345,9 @@ bool letGo() {
     int left = 0;
     if (g_whole) left |= paf_<RefFn>(W_RELEASE)(g_whole);
     if (g_behind) left |= paf_<RefFn>(W_RELEASE)(g_behind);
+    if (g_fitted) left |= paf_<RefFn>(W_RELEASE)(g_fitted);
     if (g_clut) left |= paf_<RefFn>(W_CLUT_RELEASE)(g_clut);
-    g_whole = g_behind = NULL;
+    g_whole = g_behind = g_fitted = NULL;
     g_clut = NULL;
     if (left) logLine("wallpaper: PAF still holds the picture, its memory stays");
     return !left;
@@ -384,12 +400,52 @@ void sonysBack(SceInt64 now) {
     g_shown = false;
 }
 
+// The part of its texture the start screen's page is, as SceShell gave it to
+// the page turn. All of it when there's no page turn to ask.
+void partNow(float* part) {
+    if (peelPart(part)) return;
+    part[0] = part[1] = 0;
+    part[2] = part[3] = 1;
+}
+
+bool samePart(const float* a, const float* b) { return !sceClibMemcmp(a, b, 4 * sizeof(float)); }
+
 void showBehind() {
-    paf_<SetBehindFn>(W_SET_BEHIND)(&g_behind);
+    float part[4];
+    partNow(part);
+    Surface* show = g_behind;
+    PeelFit fit = {0, 0, 1, 1};
+    if (!peelPartWhole(part)) {
+        const Size& s = *g_size;
+        if (g_fitted && !samePart(part, g_part)) {
+            // (PAF may hold it still, and lets it go below.)
+            paf_<RefFn>(W_RELEASE)(g_fitted);
+            g_fitted = NULL;
+        }
+        if (peelFit(part, s.w, s.h, s.bar, &fit)) {
+            const float scale[2] = {fit.across, fit.down};
+            if (!g_fitted) g_fitted = surfaceOver(s.w, fit.rows, g_memory + kPalette + fit.first * s.w, scale);
+            if (g_fitted) show = g_fitted;
+        }
+        if (show != g_fitted) logLine("wallpaper: the start screen's photo can't be allowed for, the peel's picture is stretched");
+    }
+    sceClibMemcpy(g_part, part, sizeof(g_part));
+    paf_<SetBehindFn>(W_SET_BEHIND)(&show);
     g_shown = true;
     g_nextBack = 0;
     g_backSaid = false;
-    logLine("wallpaper: shown behind the peel (%dx%d)", g_size->w, g_size->h);
+    const int k = 100000;
+    logLine("wallpaper: shown behind the peel (%dx%d; the page is %d %d %d %d of its texture, rows from %d, scale %d %d)", g_size->w,
+            g_size->h, (int)(part[0] * k), (int)(part[1] * k), (int)(part[2] * k), (int)(part[3] * k), fit.first,
+            (int)(fit.across * k), (int)(fit.down * k));
+}
+
+// SceShell gives the page turn its photo when that has been read, some time
+// after the start screen's setup.
+bool partChanged() {
+    float part[4];
+    partNow(part);
+    return !samePart(part, g_part);
 }
 
 // The first round of SceShell's loop, with no start screen yet: its picture is
@@ -429,6 +485,8 @@ void wallpaperGone() {
     g_goneAt = sceKernelGetProcessTimeWide();
 }
 
+bool wallpaperStays() { return g_shown && wallpaperPasscodeUnder(); }
+
 paf::graph::Surface* wallpaperPicture() {
     return g_behind && g_have == g_want ? g_whole : NULL;
 }
@@ -464,10 +522,10 @@ void wallpaperTick() {
     const bool passcode = wallpaperPasscodeShowing();
     // Or a page of Sony's still has it: the rest is counted from when it let go,
     // as the GPU may still be drawing that page's last frame.
-    const bool held = g_behind && (holders(g_whole) > 1 || holders(g_behind) > 1);
+    const bool held = g_behind && (holders(g_whole) > 1 || holders(g_behind) > 1 || (g_fitted && holders(g_fitted) > 1));
     if (g_shown || passcode || held || ((g_screen || ahead) && ready)) g_lastUsed = now;
     if (g_shown && !g_screen && now - g_goneAt >= 1000000) sonysBack(now);
-    if (g_screen && ready && !g_shown && !peelMoving()) showBehind();
+    if (g_screen && ready && !peelMoving() && (!g_shown || partChanged())) showBehind();
     if (g_behind) {
         // The passcode screen opens a moment after the peel; then nothing
         // draws it any more, and the GPU has long finished with it.

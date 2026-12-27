@@ -1187,5 +1187,48 @@
   "module": "ScePaf",
   "from": "0x118298",
   "at": "0x1182AE"
+ },
+ {
+  "what": "start screen: the page turn's drawn object",
+  "file": "src/peel.cpp",
+  "code": "kTurnObj = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceShell",
+  "from": "0x23B626",
+  "at": "0x23B7B2",
+  "to": "0x23B85A"
+ },
+ {
+  "what": "and what that is drawn with",
+  "file": "src/peel.cpp",
+  "code": "kTurnDrawn = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceShell",
+  "from": "0x23B626",
+  "at": "0x23B7BC",
+  "to": "0x23B85A"
+ },
+ {
+  "what": "the part of its texture the page is, there",
+  "file": "src/peel.cpp",
+  "code": "kTurnPart = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceShell",
+  "from": "0x23B626",
+  "at": "0x23B7BE",
+  "to": "0x23B85A"
+ },
+ {
+  "what": "a surface's scale, as PAF sets it",
+  "file": "src/wallpaper.cpp",
+  "code": "kSurfaceScale = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "ScePaf",
+  "from": "0x8A0F0",
+  "at": "0x8A1B6"
+ },
+ {
+  "what": "and as the page turn takes it",
+  "file": "src/wallpaper.cpp",
+  "code": "kSurfaceScale = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "ScePaf",
+  "from": "0xCA2F8",
+  "at": "0xCAF84"
  }
 ]

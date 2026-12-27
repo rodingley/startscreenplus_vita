@@ -441,3 +441,5 @@ void wallpaperWatchPasscode() {
 }
 
 bool wallpaperPasscodeShowing() { return g_pages[PAGE_PASSCODE].open && g_pages[PAGE_PASSCODE].ours; }
+
+bool wallpaperPasscodeUnder() { return g_pages[PAGE_UNDER].open && g_pages[PAGE_UNDER].ours; }

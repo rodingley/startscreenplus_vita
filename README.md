@@ -127,11 +127,11 @@ Its page works like Sony's own Start Screen page beside it, with three pictures 
 
 Tap the theme or Default to see it larger, then choose Select.
 
-The picture you choose is used for both the peel and the passcode screen. If it can't be read, Sony's blue stays.
+The picture you choose is used for both the peel and the passcode screen, at the same size and in the same place. It stays still from one to the other. If it can't be read, Sony's blue stays.
 
 #### Your own picture
 
-- **Size:** 960 x 544 fits the whole screen exactly; the status bar covers its top 32 pixels. A picture made for a theme's background (960 x 512) works too. Any other size is cropped from the middle and scaled to fill the screen.
+- **Size:** 960 x 544 fits the whole screen exactly; the status bar covers its top 32 pixels. A picture made for a theme's background (960 x 512) works too. Any other size is cropped from the middle and scaled to fill the screen, never stretched.
 - **Type:** any picture the Vita's Photos app shows, such as a PNG or JPEG. A theme needs PNGs in 256 colours; here the plugin does that for you.
 - **Getting it on the Vita:** use Content Manager, or copy it over and choose Export media in VitaShell. It then shows in the list of photos.
 
@@ -282,11 +282,11 @@ The auto-updater reads the latest release's tag and downloads `release/StartScre
 | `src/settings_page.cpp`, `src/settings_words.h` | The settings page in Sony's Settings app, and its words in 20 languages |
 | `src/settings.cpp`, `src/settings_file.cpp` | Keeps the settings in a file and reads them at each start screen |
 | `src/picture_page.cpp`, `src/peel_page.h`, `src/page_row.h`, `src/set_page.h` | The Peel Background page, its second page, and how they behave |
-| `src/own_picture.cpp`, `src/picture_p8.cpp` | Peel Background's Image: opens Sony's list of photos and makes the plugin's copy of the one you pick |
+| `src/own_picture.cpp`, `src/big_png.cpp`, `src/picture_p8.cpp` | Peel Background's Image: opens Sony's list of photos and makes the plugin's copy of the one you pick, a big PNG a row at a time |
 | `src/home_picture.cpp`, `src/home_follow.h` | Peel Background's current theme: which home screen page is showing, and when its picture is needed |
 | `src/home_picture_file.cpp`, `src/home_picture_read.cpp` | Finds that page's picture and makes the plugin's copy |
 | `src/home_wave.cpp`, `src/home_wave_numbers.h` | Draws one of the Vita's own moving backgrounds as a still picture |
-| `src/wallpaper.cpp`, `src/wallpaper_passcode.cpp` | Shows the picture behind the peel and on the passcode screen |
+| `src/wallpaper.cpp`, `src/peel_fit.h`, `src/wallpaper_passcode.cpp` | Shows the picture behind the peel and on the passcode screen |
 | `src/passcode_keys.h` | The passcode screen's dark keys: which keypad gets them, and when |
 | `src/music_import.cpp`, `src/m4a.cpp` | Adds ViTube Music's downloads to the Music app: makes each one an M4A with its title and cover, and hands it to Sony's own music service |
 | `src/migrate.cpp`, `src/config_edit.cpp` | Moves Start Screen Music to Start Screen Plus: its file, its `config.txt` lines and its data folder |
