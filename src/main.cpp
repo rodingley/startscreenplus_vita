@@ -1,9 +1,9 @@
 /*
- * Start Screen Music
+ * Start Screen Plus
  *
  * Puts the Music app's controls on the PS Vita's start screen (lock screen):
  * the quick menu's own Music row (volume bar, previous / play / next), laid
- * out like the user's concept and scaled into the clock's box, with the
+ * out as one panel and scaled into the clock's box, with the
  * song's cover at the top left (the Music app's own no-cover jacket, read
  * from the Vita, when it has none).
  * Shown while a song is playing or paused, with its title and artist.
@@ -17,6 +17,8 @@
  *   opened into the clock's group so it fades with the clock on a peel.
  * - Buttons get ButtonBase::CB_BTN_DECIDE; music commands and status go to
  *   SceShell's music service (method numbers from libSceMusic).
+ * - Shuffle and repeat are that row's buttons once more, with the Music app's
+ *   own pictures (mode_icons.cpp), and show what the service says they are.
  * - The start screen passes no drags to widgets, so the volume bar reads the
  *   touch panel itself, while a marker listener on the page says the start
  *   screen is still there.
@@ -27,11 +29,10 @@
  * - Covers are found, read and made small on a thread of their own
  *   (cover_image.cpp); the music and cover threads sleep until needed.
  *
- * Log: ur0:tai/startscreenmusic_log.txt (the boot before: ..._prev.txt): one
+ * Log: ur0:tai/StartScreenPlus_log.txt (the boot before: ..._prev.txt): one
  * line a song, and anything that went wrong.
  */
 
-#include <psp2/avconfig.h>
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
@@ -49,20 +50,27 @@
 #include <paf.h>
 
 #include "cover_image.h"
+#include "home_picture_read.h"
+#include "migrate.h"
+#include "mode_icons.h"
+#include "music_import.h"
+#include "music_modes.h"
+#include "peel.h"
+#include "settings.h"
+#include "settings_page.h"
 #include "updater.h"
+#include "wallpaper.h"
+#include "wallpaper_passcode.h"
+#include "home_picture.h"
+#include "notify_panel.h"
+#include "paf_call.h"
 
 // ur0, not ux0: when SceShell starts its plugins the memory card (SD2Vita
 // via StorageMgr) is not mounted yet.
-#define LOG_PATH "ur0:tai/startscreenmusic_log.txt"
-#define LOG_PREV "ur0:tai/startscreenmusic_log_prev.txt"
+#define LOG_PATH "ur0:tai/StartScreenPlus_log.txt"
+#define LOG_PREV "ur0:tai/StartScreenPlus_log_prev.txt"
 
 // No C runtime in SceShell: what the compiler may call, from the kernel's.
-// The plugin's code ends just short of 64 KB, where the linker starts its
-// data, and vita-elf-create needs about 1 KB after the code for the module's
-// own tables ("segment 1 overlaps"). These 2 KB of nothing take the code
-// past 64 KB, so the data starts at 128 KB with room to spare.
-__attribute__((used)) const uint8_t kCodePad[2048] = {1};
-
 extern "C" void* memcpy(void* d, const void* s, size_t n) { return sceClibMemcpy(d, s, n); }
 extern "C" void* memset(void* d, int c, size_t n) { return sceClibMemset(d, c, n); }
 extern "C" int memcmp(const void* a, const void* b, size_t n) { return sceClibMemcmp(a, b, n); }
@@ -78,6 +86,51 @@ void operator delete(void*, size_t) noexcept {}
 // writes to it too.)
 
 static bool g_logOk;
+static bool g_second;  // this plugin is in SceShell already (config.txt lists it twice)
+
+// In every tick, and while the start screen is being peeled or its notifications
+// come or scroll, the UI thread's lines wait in memory: writing one opens a file on
+// that thread, and the picture waits for it (up to 0.4 s, 27 Dec 2026). Once it is
+// over they go to the music thread, which writes them. The first start screen's setup
+// of a boot writes its own at once: a crash in there must show how far it got. Later
+// ones wait too: about 9 lines, each up to 55 ms, before the start screen was drawn.
+char g_heldLog[2][4096];
+int g_heldIn;   // the one the UI thread fills
+int g_heldLen;  // how much is in it
+volatile int g_heldOut;  // how much of the other the music thread has to write
+volatile int g_holdLog;  // who has them wait: LOG_PEEL, LOG_LIST, LOG_TICK, LOG_SETUP
+volatile SceUID g_holdThread = -1;  // the UI thread
+
+void logWrite(const char* buf, int n) {
+    const SceUID fd = sceIoOpen(LOG_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
+    if (fd < 0) return;
+    sceIoWrite(fd, buf, n);
+    sceIoClose(fd);
+}
+
+// The held lines to the music thread, if it has written the last ones.
+bool handOverLog() {
+    if (g_heldOut) return false;
+    if (!g_heldLen) return true;
+    const int n = g_heldLen;
+    g_heldIn ^= 1;
+    g_heldLen = 0;
+    __atomic_store_n(&g_heldOut, n, __ATOMIC_RELEASE);
+    return true;
+}
+
+void logHold(int who, bool on) {
+    g_holdThread = sceKernelGetThreadId();
+    g_holdLog = on ? g_holdLog | who : g_holdLog & ~who;
+}
+
+// The music thread, every time round.
+void writeHeldLog() {
+    const int n = __atomic_load_n(&g_heldOut, __ATOMIC_ACQUIRE);
+    if (!n) return;
+    logWrite(g_heldLog[g_heldIn ^ 1], n);
+    __atomic_store_n(&g_heldOut, 0, __ATOMIC_RELEASE);
+}
 
 void logLine(const char* fmt, ...) {
     if (!g_logOk) return;
@@ -89,10 +142,17 @@ void logLine(const char* fmt, ...) {
     if (n < 0) return;
     if (n > (int)sizeof(buf) - 2) n = sizeof(buf) - 2;
     buf[n++] = '\n';
-    const SceUID fd = sceIoOpen(LOG_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
-    if (fd < 0) return;
-    sceIoWrite(fd, buf, n);
-    sceIoClose(fd);
+    if (sceKernelGetThreadId() != g_holdThread) return logWrite(buf, n);
+    if (g_holdLog || g_heldLen || g_heldOut) {  // (after the ones still waiting)
+        if (g_heldLen + n > (int)sizeof(g_heldLog[0]) && !handOverLog()) {
+            logWrite(g_heldLog[g_heldIn], g_heldLen);
+            g_heldLen = 0;
+        }
+        sceClibMemcpy(g_heldLog[g_heldIn] + g_heldLen, buf, n);
+        g_heldLen += n;
+        return;
+    }
+    logWrite(buf, n);
 }
 
 namespace {
@@ -119,10 +179,13 @@ PafFn g_paf[] = {
     {"SlideBar::UpdateSlider", 0x073F8C68, 0x705D1035, 0},
     {"MainThreadCallList::Register", 0x3C1965CD, 0x6735B503, 0},
     {"Text::StartAutoScroll", 0x073F8C68, 0xA304D5E7, 0},
+    {"ButtonBase::EnableRepeat", 0x073F8C68, 0x16479BA7, 0},
+    {"Widget::SetMetaAlpha", 0x073F8C68, 0x543F0959, 0},
 };
 enum {
     PAF_FIND, PAF_OPEN, PAF_FIND_CHILD, PAF_SET_POS, PAF_SET_SIZE, PAF_SET_COLOR, PAF_SET_SCALE,
-    PAF_ADD_LISTENER, PAF_BTN_ENABLE, PAF_SLIDER_UPDATE, PAF_REGISTER, PAF_AUTO_SCROLL
+    PAF_ADD_LISTENER, PAF_BTN_ENABLE, PAF_SLIDER_UPDATE, PAF_REGISTER, PAF_AUTO_SCROLL,
+    PAF_REPEAT, PAF_ALPHA
 };
 
 // For the cover and Sony's strings: without them the panel still works,
@@ -137,11 +200,11 @@ PafFn g_pafOpt[] = {
     {"PlaneObj::SetScaleMode", 0xA070D6A7, 0x14F2FA80, 0},  // ScePafGraphics
     {"Widget::SetRot", 0x073F8C68, 0xF50BF15B, 0},
     {"Text::SetStyleAttribute", 0x073F8C68, 0xCD20EF38, 0},  // the v4 one: a colour
-    {"Text::GetStyleAttribute", 0x073F8C68, 0xF3281F1C, 0},  // the v4 one
+    {"Widget::SetLoopEffect", 0x073F8C68, 0x7602488B, 0},    // SceShell's own import
 };
 enum {
     OPT_GET_STRING, OPT_MEMFILE_OPEN, OPT_SURFACE_LOAD, OPT_DECOMPRESS, OPT_DEFAULT_POOL, OPT_GET_TEXTURE,
-    OPT_SCALE_MODE, OPT_SET_ROT, OPT_TEXT_STYLE, OPT_TEXT_STYLE_GET
+    OPT_SCALE_MODE, OPT_SET_ROT, OPT_TEXT_STYLE, OPT_LOOP_EFFECT
 };
 
 bool findTable(PafFn* t, unsigned n) {
@@ -162,8 +225,9 @@ bool findPaf() { return findTable(g_paf, sizeof(g_paf) / sizeof(g_paf[0])); }
 bool g_optTried;
 void findOpt() {
     if (g_optTried) return;
-    g_optTried = true;
     findTable(g_pafOpt, sizeof(g_pafOpt) / sizeof(g_pafOpt[0]));
+    __sync_synchronize();
+    g_optTried = true;  // after: the UI and cover threads both come here
 }
 
 typedef paf::Plugin* (*PluginFindFn)(const char*);
@@ -171,11 +235,14 @@ typedef int (*TemplateOpenFn)(paf::Plugin*, paf::ui::Widget*, const paf::IDParam
 typedef paf::ui::Widget* (*FindChildFn)(paf::ui::Widget*, const paf::IDParam&, int);
 // SetPos / SetSize / SetColor / SetScale(math::v4 const&, Timer*, int32_t id,
 // int32_t opt, float delay, AnimCB, void*)
-typedef int (*SetV4Fn)(paf::ui::Widget*, const float*, void*, int, int, float, void*, void*);
+typedef int (*SetV4Fn)(paf::ui::Widget*, const float*, void*, int, int, float, void*, void*) SONY_FLOATS;
+typedef void (*AlphaFn)(paf::ui::Widget*, float, void*, int, int, float, void*, void*) SONY_FLOATS;
 typedef int (*AddListenerFn)(paf::ui::Handler*, int, paf::ui::EventListener*, bool);
 typedef void (*EnableFn)(paf::ui::ButtonBase*, bool);
+typedef void (*RepeatFn)(paf::ui::ButtonBase*, uint32_t beginMs, uint32_t repeatMs);
 typedef void (*UpdateSliderFn)(paf::ui::SlideBar*, bool);
 typedef void (*RegisterFn)(void (*)(void*), void*);
+typedef void (*LoopEffectFn)(paf::ui::Widget*, int effect, bool);
 typedef int (*AutoScrollFn)(paf::ui::Widget*, int);
 typedef void (*HandlerCB)(int32_t, paf::ui::Handler*, paf::ui::Event*, void*);
 typedef const wchar_t* (*GetStringFn)(const paf::Plugin*, const paf::IDParam&);
@@ -188,8 +255,7 @@ typedef int32_t (*DecompressFn)(void* dst, size_t dstSize, const void* src, size
 typedef paf::graph::SurfacePool* (*DefaultPoolFn)();
 typedef void (*GetTextureFn)(void* ret, paf::Plugin*, const paf::IDParam&);
 typedef int (*TextStyleFn)(paf::ui::Widget*, int attr, uint32_t from, uint32_t len, const float* v4);
-typedef int (*TextStyleGetFn)(paf::ui::Widget*, int attr, uint32_t index, float* v4);
-typedef int (*SetRotFn)(paf::ui::Widget*, const float*, int, void*, int, int, float, void*, void*);
+typedef int (*SetRotFn)(paf::ui::Widget*, const float*, int, void*, int, int, float, void*, void*) SONY_FLOATS;
 typedef void (*ScaleModeFn)(paf::graph::PlaneObj*, int, int);
 
 // An IDParam by hash, laid out like paf::IDParam (its string, empty, then
@@ -214,16 +280,22 @@ void setV4(int fn, int anim, paf::ui::Widget* w, float a, float b, float c, floa
 void setPos(paf::ui::Widget* w, float x, float y) { setV4(PAF_SET_POS, 0x10000 /* ANIM_MOVE */, w, x, y, 0, 0); }
 void setSize(paf::ui::Widget* w, float x, float y) { setV4(PAF_SET_SIZE, 0x10004 /* ANIM_SIZE */, w, x, y, 0, 0); }
 void setScale(paf::ui::Widget* w, float k) { setV4(PAF_SET_SCALE, 0x10005 /* ANIM_SCALE */, w, k, k, 1, 0); }
-// The theme's clock colour (its date's, white by default): the panel's
-// buttons, symbols, bar, lines and no-cover pictures take it, as the clock does.
-float g_tint[3] = {1, 1, 1};
-bool tinted() { return g_tint[0] != 1 || g_tint[1] != 1 || g_tint[2] != 1; }
-void setTint(paf::ui::Widget* w) { setV4(PAF_SET_COLOR, 0x10001, w, g_tint[0], g_tint[1], g_tint[2], 1); }
-// Shown or hidden by its scale (0 draws nothing and takes no touch), with
+// The panel's ink: its buttons, symbols, bar, knob and speakers. White, or
+// with a custom theme the theme's notification text colour, as every word on
+// both panels. The clock's colour is Sony's clock's only.
+float g_ink[4] = {1, 1, 1, 1};
+void setInk(paf::ui::Widget* w) { setV4(PAF_SET_COLOR, 0x10001, w, g_ink[0], g_ink[1], g_ink[2], g_ink[3]); }
+// Shown or hidden by its scale (0 shows nothing and takes no touch), with
 // calls proven at boot; a test build using PAF's Show/Hide stopped the Vita
-// at boot.
+// at boot. And by its alpha: PAF still has the GPU draw what has a scale of 0, all
+// that is in it too, but a plane under an alpha of 0.05 it leaves out (libpaf
+// 0x7E50C, 0x812B4; not seen for text, which shows nothing either way).
+void scaleOrHide(paf::ui::Widget* w, float k) {
+    setScale(w, k);
+    ((AlphaFn)g_paf[PAF_ALPHA].fn)(w, k > 0 ? 1 : 0, NULL, 0x10003 /* ANIM_META_ALPHA */, 0, 0.0f, NULL, NULL);
+}
 float panelScale();
-void show(paf::ui::Widget* w, bool on) { setScale(w, on ? panelScale() : 0.0f); }
+void show(paf::ui::Widget* w, bool on) { scaleOrHide(w, on ? panelScale() : 0.0f); }
 
 // A text line's string, from UTF-8: a paf::wstring is {data, length,
 // allocator}; this one points at a buffer of ours, which Text copies.
@@ -379,13 +451,73 @@ int svcCall(uint32_t method, const InData* in, uint32_t inNum, void* out, SceSiz
     return ret ? ret : res;
 }
 
-enum { CMD_PLAY = 1, CMD_STOP = 2, CMD_NEXT = 3, CMD_PREVIOUS = 4 };  // SceMusicCommand
+// SceMusicCommand, each as the Music app's own buttons send it to this method (3.65's
+// NPXS10009, 0x82A3E to 0x82EF8). Pause is 2 here. (The quick menu's 0 is another
+// function's number, 0x1CBDE6: this method takes 1 to 17 only, 27 Dec 2026, 16:16.)
+enum { CMD_PAUSE = 2, CMD_PLAY = 1, CMD_NEXT = 3, CMD_PREVIOUS = 4,
+       CMD_FORWARD = 11, CMD_REWIND = 14, CMD_SCAN_END = 17,
+       CMD_SHUFFLE = 0x100, CMD_REPEAT };  // ours, for the two calls of their own (askMode)
 
 void musicCommand(uint32_t cmd) {
     const uint32_t msg[2] = {cmd, 0};  // command, fade-in
     const InData in[2] = {{msg, sizeof(msg)}, {&kPlayer, sizeof(kPlayer)}};
     const int rc = svcCall(0x30006, in, 2, NULL, 0);
     if (rc < 0) logLine("command %u: 0x%08X", (unsigned)cmd, (unsigned)rc);
+}
+
+// The music's own volume, as the quick menu's bar sets it: 16 steps, each one's
+// level Sony's (SceShell 0x5129B0 on 3.65; 0x8000 is full). The Vita's volume,
+// its limit (AVLS), mute and Bluetooth's stay the volume buttons'.
+const int kVolumeSteps = 15;
+const uint32_t kVolumeLevel[kVolumeSteps + 1] = {0x2027, 0x2341, 0x26A8, 0x2A63, 0x2E79, 0x32F5, 0x37E0, 0x3D44,
+                                                 0x432D, 0x49A8, 0x50C3, 0x588E, 0x6119, 0x6A77, 0x74BD, 0x8000};
+int volumeStep(uint32_t level) {
+    int i = 0;
+    while (i < kVolumeSteps && level * 2 > kVolumeLevel[i] + kVolumeLevel[i + 1]) i++;
+    return i;
+}
+void setMusicVolume(int step) {
+    const InData in[2] = {{&kVolumeLevel[step], sizeof(uint32_t)}, {&kPlayer, sizeof(kPlayer)}};
+    const int rc = svcCall(0x30008, in, 2, NULL, 0);
+    if (rc < 0) logLine("music volume %d: 0x%08X", step, (unsigned)rc);
+}
+
+// The previous button, as the quick menu's (0x41B5D8 on 3.65, and the Music
+// LiveArea's, 0x1B14E8): a second or more into a song it starts the song again;
+// before that, the song before.
+void previousSong() {
+    uint32_t st[0x70 / 4];
+    sceClibMemset(st, 0, sizeof(st));
+    const InData who = {&kPlayer, sizeof(kPlayer)};
+    if (svcCall(0x30007, &who, 1, st, sizeof(st)) < 0 || st[0x2C / 4] < 1000) return musicCommand(CMD_PREVIOUS);
+    const int32_t to[3] = {0, -1, -1};  // milliseconds in, and what Sony passes with it
+    const InData in[2] = {{to, sizeof(to)}, who};
+    const int rc = svcCall(0x3000E, in, 2, NULL, 0);
+    if (rc < 0) logLine("the song from its start: 0x%08X", (unsigned)rc);
+}
+
+// Shuffle and repeat, as the Music app's buttons ask for them: the next one after
+// what the service says it is now. What came of it is pollMusic's to see.
+ModeAsk g_asks[kModes];
+const char* const kModeNames[kModes] = {"shuffle", "repeat"};
+void askMode(int mode) {
+    uint32_t st[0x70 / 4];
+    sceClibMemset(st, 0, sizeof(st));
+    const InData who = {&kPlayer, sizeof(kPlayer)};
+    int now[kModes] = {-1, -1};
+    int rc = svcCall(0x30007, &who, 1, st, sizeof(st));
+    if (rc >= 0) modesSaid(st[0x40 / 4], st[0x44 / 4], now);
+    const int was = now[mode];
+    if (was < 0) {
+        logLine("%s: pressed, not asked for: the service doesn't say what it is (0x%08X)", kModeNames[mode], (unsigned)rc);
+        return g_asks[mode].drop();
+    }
+    const int32_t to = modeNext(mode, was);
+    const InData in[2] = {{&to, sizeof(to)}, who};
+    rc = svcCall(mode == MODE_SHUFFLE ? 0x3000A : 0x30009, in, 2, NULL, 0);
+    if (rc >= 0) return g_asks[mode].sent(was, to, sceKernelGetProcessTimeWide());
+    logLine("%s: %s, asked for %s: refused (0x%08X)", kModeNames[mode], modeWord(mode, was), modeWord(mode, to), (unsigned)rc);
+    g_asks[mode].drop();
 }
 
 // What is playing: written by the music thread into the buffer not in use,
@@ -397,6 +529,8 @@ struct Now {
     bool shown;   // the panel shows, as the quick menu's Music row would
     char title[256], artist[256];  // empty: Sony's "Unknown"
     int played, length;            // seconds (length 0: not known)
+    int volume;                    // the music's own, a step of the bar (0 to kVolumeSteps)
+    int modes[kModes];             // shuffle and repeat, as the service numbers them
 };
 Now g_now[2];
 volatile int g_nowIdx;
@@ -491,6 +625,10 @@ void pollMusic() {
     // app reads it); the song's length from the song.
     n.played = n.loaded ? (int)(st[0x2C / 4] / 1000) : 0;
     n.length = n.loaded ? (int)(g_track.durationMs / 1000) : 0;
+    n.volume = n.loaded ? volumeStep(st[0x3C / 4]) : was.volume;
+    // Shuffle and repeat, kept when it didn't answer.
+    for (int i = 0; i < kModes; i++) n.modes[i] = was.modes[i];
+    if (rcS >= 0) modesSaid(st[0x40 / 4], st[0x44 / 4], n.modes);
 
     // A new song: its cover is looked for.
     if (n.loaded && (sceClibStrcmp(g_track.title, g_reqLast.title) || sceClibStrcmp(g_track.album, g_reqLast.album) ||
@@ -507,11 +645,21 @@ void pollMusic() {
         wake(g_wakeCover);
     }
 
-    if (n.state == was.state && n.loaded == was.loaded && n.shown == was.shown && !sceClibStrcmp(n.title, was.title) &&
-        !sceClibStrcmp(n.artist, was.artist) && n.played == was.played && n.length == was.length)
-        return;
-    g_nowIdx ^= 1;
-    g_nowSeq++;
+    const bool same = n.state == was.state && n.loaded == was.loaded && n.shown == was.shown && !sceClibStrcmp(n.title, was.title) &&
+        !sceClibStrcmp(n.artist, was.artist) && n.played == was.played && n.length == was.length &&
+        n.volume == was.volume && !sceClibMemcmp(n.modes, was.modes, sizeof(n.modes));
+    if (!same) {
+        g_nowIdx ^= 1;
+        g_nowSeq++;
+    }
+    // What a press of shuffle or repeat came to: after it is there to be shown.
+    for (int i = 0; i < kModes; i++) {
+        ModeAsk& a = g_asks[i];
+        const int now = g_now[g_nowIdx].modes[i];
+        if (a.answered(now, answered))
+            logLine("%s: %s, asked for %s and taken: the service says %s after %d ms", kModeNames[i], modeWord(i, a.was),
+                    modeWord(i, a.wanted), modeWord(i, now), (int)((answered - a.at) / 1000));
+    }
 }
 
 // ── The cover ───────────────────────────────────────────────────────────────
@@ -637,7 +785,7 @@ bool readTag(const char* path, Tag& t, const char* wanted) {
         uint8_t f[10];
         if (sceIoLseek(fd, pos, SCE_SEEK_SET) != (SceOff)pos || sceIoRead(fd, f, 10) != 10 || !f[0]) break;
         const uint32_t size = ver == 4 ? syncsafe(f + 4) : be32(f + 4);
-        if (!size || pos + 10 + size > end) break;
+        if (!size || size > end - pos - 10) break;  // (written so it can't wrap)
         // Compressed or encrypted frames are left; a group byte or a data
         // length comes before the data.
         const uint8_t fl = f[9];
@@ -912,7 +1060,7 @@ void remember(uint32_t key, const uint8_t* png, uint32_t size) {
     forget(r);
     if (size) {
         uint8_t* copy = NULL;
-        const SceUID uid = allocBlock("StartScreenMusicRemembered", size, &copy);
+        const SceUID uid = allocBlock("StartScreenPlusRemembered", size, &copy);
         if (uid < 0) return;  // short of memory: simply not remembered
         sceClibMemcpy(copy, png, size);
         r.uid = uid;
@@ -942,7 +1090,7 @@ SceInt64 threadCpuTime() {
 // whose cover can't be shown (none, or one that can't be read: a progressive
 // JPEG, say) is kept too, as a file with no PNG, so its songs show the
 // no-cover square at once instead of being looked for again.
-#define COVER_DIR "ux0:data/startscreenmusic/covers"
+#define COVER_DIR DATA_DIR "/covers"
 #define COVER_EXT ".cov"
 const int kSavedMax = 300;  // about 13 MB
 const char kSavedMagic[4] = {'S', 'S', 'M', 'D'};
@@ -1057,7 +1205,7 @@ bool loadSaved(const Want& w, CoverMail& m, uint32_t cap) {
     uint8_t* png = NULL;
     SceUID uid = -1;
     if (!stale) {
-        uid = allocBlock("StartScreenMusicCover", h.pngSize, &png);
+        uid = allocBlock("StartScreenPlusCover", h.pngSize, &png);
         if (uid >= 0)
             stale = !(sceIoRead(fd, png, h.pngSize) == (int)h.pngSize && png[1] == 'P' && png[2] == 'N' &&
                       png[3] == 'G');
@@ -1133,7 +1281,7 @@ void saveCoverAs(const char* name, const char* songPath, const uint8_t* png, uin
     static bool folders;
     static int saved;
     if (!folders) {
-        sceIoMkdir("ux0:data/startscreenmusic", 0777);
+        sceIoMkdir(DATA_DIR, 0777);
         sceIoMkdir(COVER_DIR, 0777);
         folders = true;
     }
@@ -1188,7 +1336,7 @@ uint32_t smallCover(const Tag& t, const char* path, bool raise, SceUID& pngUid, 
     }
     // The picture as it is in the file.
     uint8_t *pic = NULL, *work = NULL;
-    const SceUID picUid = allocBlock("StartScreenMusicPicture", t.picSize, &pic);
+    const SceUID picUid = allocBlock("StartScreenPlusPicture", t.picSize, &pic);
     if (picUid < 0) {
         g_smallWhy = "memory";
         return 0;
@@ -1208,8 +1356,8 @@ uint32_t smallCover(const Tag& t, const char* path, bool raise, SceUID& pngUid, 
     // window more), and its small PNG, kept.
     const uint32_t pngCap = pngSize(kCoverSide, kCoverSide, 3);
     const uint32_t workSize = coverWorkSize(kCoverSide, pic, t.picSize);
-    const SceUID workUid = ok ? allocBlock("StartScreenMusicDecode", workSize, &work) : -1;
-    pngUid = workUid >= 0 ? allocBlock("StartScreenMusicCover", pngCap, &png) : -1;
+    const SceUID workUid = ok ? allocBlock("StartScreenPlusDecode", workSize, &work) : -1;
+    pngUid = workUid >= 0 ? allocBlock("StartScreenPlusCover", pngCap, &png) : -1;
     uint32_t pngLen = 0;
     const SceInt64 t1 = sceKernelGetProcessTimeWide(), cpu1 = threadCpuTime();
     if (pngUid >= 0) pngLen = coverToPng(pic, t.picSize, work, workSize, kCoverSide, png, pngCap, &ci);
@@ -1236,7 +1384,7 @@ CoverMail findCover(const Want& w) {
         logLine("song \"%s\": cover remembered", w.title);
         if (!r.data) return m;  // no cover, as before
         uint8_t* copy = NULL;
-        const SceUID uid = allocBlock("StartScreenMusicCover", r.size, &copy);
+        const SceUID uid = allocBlock("StartScreenPlusCover", r.size, &copy);
         if (uid < 0) break;  // short of memory: made again below
         sceClibMemcpy(copy, r.data, r.size);
         m.kind = COVER_IMAGE;
@@ -1334,6 +1482,11 @@ const uint8_t* g_jacketData;  // the GIM, kept for good (about 10 KB)
 uint32_t g_jacketSize;
 volatile bool g_jacketReady;
 
+struct RcoTexture {
+    uint32_t id, off, size, whole;  // where in the file's data, and its size unpacked
+    bool packed, found;
+};
+
 bool readAt(SceUID fd, uint32_t off, void* buf, uint32_t n) {
     return sceIoLseek(fd, off, SCE_SEEK_SET) == (SceOff)off && sceIoRead(fd, buf, n) == (int)n;
 }
@@ -1345,69 +1498,102 @@ bool cstrIs(const char* table, uint32_t size, uint32_t off, const char* s) {
     }
 }
 
-void loadJacket() {
+// A texture (a GIM) of the RCO in fd, unpacked at dst. scratch is as big as it is
+// packed, at least. What went wrong, or NULL.
+const char* readTexture(SceUID fd, uint32_t fileOff, const RcoTexture& t, uint8_t* scratch, uint8_t* dst) {
+    if (!readAt(fd, fileOff + t.off, t.packed ? scratch : dst, t.size)) return "texture not read";
+    if (!t.packed) return NULL;
+    if (!g_pafOpt[OPT_DECOMPRESS].fn) return "no Decompress";
+    const int32_t rc = ((DecompressFn)g_pafOpt[OPT_DECOMPRESS].fn)(dst, t.whole, scratch, t.size, 1 /* zlib */);
+    if (rc >= 0 && !sceClibMemcmp(dst, "MIG.", 4)) return NULL;
+    logLine("jacket: Decompress 0x%08X", (unsigned)rc);
+    return "not unpacked";
+}
+
+// The Music app's shuffle and repeat pictures (t), where mode_icons.cpp has them.
+const char* readModeIcons(SceUID fd, uint32_t fileOff, const RcoTexture* t, uint8_t* scratch, uint32_t room) {
+    const uint32_t half = 0x4000;  // one packed, then it unpacked: 1.9 and 5.2 KB
+    uint8_t* const to = modeIconRoom();
+    if (!to) return "no memory";
+    if (room < 2 * half) return "tables too small";
+    for (int i = 0; i < kModeIcons; i++) {
+        if (!t[i].found || !t[i].size) return "texture not found";
+        const uint32_t size = t[i].packed ? t[i].whole : t[i].size;
+        if (t[i].size > half || !size || size > half) return "texture too big";
+        const char* why = readTexture(fd, fileOff, t[i], scratch, scratch + half);
+        if (why) return why;
+        SmallSize is;
+        if (smallGim(scratch + half, size, to + i * kModeIconBytes, kModeIconBytes, &is) < 0 || is.w != kModeIconSide ||
+            is.h != kModeIconSide)
+            return "not a picture as expected";
+        modeIconWhite(to + i * kModeIconBytes);
+    }
+    modeIconsRead();
+    return NULL;
+}
+
+// The no-cover square and the shuffle and repeat pictures, in one go through the Music
+// app's resources. True when there is nothing left to try again.
+bool loadPictures() {
     const SceUID fd = sceIoOpen(kMusicRco, SCE_O_RDONLY, 0);
     if (fd < 0) {
         logLine("jacket: %s 0x%08X", kMusicRco, (unsigned)fd);
-        return;
+        return false;
     }
     uint32_t h[2 + 18];
     SceUID mem = -1, out = -1;
     uint8_t* base = NULL;
-    const char* why = NULL;
+    const char *why = NULL, *whyModes = NULL;
     do {
         if (!readAt(fd, 0, h, sizeof(h)) || sceClibMemcmp(h, "RCOF", 4)) { why = "not an RCO"; break; }
         const uint32_t treeOff = h[2], treeSize = h[3], intOff = h[6], intSize = h[7], strOff = h[8],
                        strSize = h[9], fileOff = h[18];
         if (treeSize > 0x80000 || intSize > 0x10000 || strSize > 0x10000) { why = "tables too big"; break; }
         const uint32_t need = (treeSize + intSize + strSize + 0xFFF) & ~0xFFFu;
-        mem = ssm_sceKernelAllocMemBlock("StartScreenMusicRco", kMemUserRw, need, NULL);
+        mem = ssm_sceKernelAllocMemBlock("StartScreenPlusRco", kMemUserRw, need, NULL);
         if (mem < 0 || ssm_sceKernelGetMemBlockBase(mem, (void**)&base) < 0) { why = "no memory"; break; }
         uint8_t *tree = base, *ints = base + treeSize;
         const char* strs = (const char*)(ints + intSize);
         if (!readAt(fd, treeOff, tree, treeSize) || !readAt(fd, intOff, ints, intSize) ||
             !readAt(fd, strOff, (void*)strs, strSize)) { why = "not read"; break; }
-        // The <texture> whose id is the jacket's: its data's place and size,
-        // its size unpacked, and whether it is packed.
-        uint32_t srcOff = 0, srcSize = 0, origSize = 0;
-        bool packed = false, found = false;
-        for (uint32_t o = 0; !found && o + 28 <= treeSize;) {
+        // The <texture>s wanted, the jacket's first: each one's data's place and
+        // size, its size unpacked, and whether it is packed.
+        RcoTexture t[1 + kModeIcons];
+        sceClibMemset(t, 0, sizeof(t));
+        t[0].id = kJacketId;
+        for (int i = 0; i < kModeIcons; i++) t[1 + i].id = kModeIconIds[i];
+        for (uint32_t o = 0; o + 28 <= treeSize;) {
             const uint32_t* e = (const uint32_t*)(tree + o);
             const uint32_t nattr = e[1];
             if (nattr > (treeSize - o - 28) / 16) break;  // (written so it can't wrap)
             if (cstrIs(strs, strSize, e[0], "texture")) {
-                uint32_t so = 0, ss = 0, os = 0;
-                bool pk = false, mine = false;
+                uint32_t so = 0, ss = 0, os = 0, id = 0;
+                bool pk = false;
                 for (uint32_t i = 0; i < nattr; i++) {
                     const uint32_t* a = (const uint32_t*)(tree + o + 28 + i * 16);
                     if ((a[1] == 11 || a[1] == 12) && cstrIs(strs, strSize, a[0], "id"))
-                        mine = intSize >= 8 && a[2] <= intSize - 8 && le32(ints + a[2] + 4) == kJacketId;
+                        id = intSize >= 8 && a[2] <= intSize - 8 ? le32(ints + a[2] + 4) : 0;
                     else if (a[1] == 8 && cstrIs(strs, strSize, a[0], "src")) so = a[2], ss = a[3];
                     else if (a[1] == 1 && cstrIs(strs, strSize, a[0], "origsize")) os = a[2];
                     else if (a[1] == 3 && cstrIs(strs, strSize, a[0], "compress"))
                         pk = a[3] == 2 && strSize >= 2 && a[2] <= strSize - 2 && strs[a[2]] == 'o' &&
                              strs[a[2] + 1] == 'n';
                 }
-                if (mine) srcOff = so, srcSize = ss, origSize = os, packed = pk, found = true;
+                for (RcoTexture& w : t)
+                    if (!w.found && w.id == id) w.off = so, w.size = ss, w.whole = os, w.packed = pk, w.found = true;
             }
             o += 28 + nattr * 16;
         }
-        if (!found || !srcSize) { why = "texture not found"; break; }
-        const uint32_t size = packed ? origSize : srcSize;
-        if (!size || size > 0x40000 || srcSize > need) { why = "texture too big"; break; }
-        out = ssm_sceKernelAllocMemBlock("StartScreenMusicJacket", kMemUserRw, (size + 0xFFF) & ~0xFFFu, NULL);
+        // (Each read lands where the tree was: it has been gone through.)
+        if (!modeIconsReady()) whyModes = readModeIcons(fd, fileOff, t + 1, base, need);
+        if (g_jacketReady) break;
+        if (!t[0].found || !t[0].size) { why = "texture not found"; break; }
+        const uint32_t size = t[0].packed ? t[0].whole : t[0].size;
+        if (!size || size > 0x40000 || t[0].size > need) { why = "texture too big"; break; }
+        out = ssm_sceKernelAllocMemBlock("StartScreenPlusJacket", kMemUserRw, (size + 0xFFF) & ~0xFFFu, NULL);
         uint8_t* dst = NULL;
         if (out < 0 || ssm_sceKernelGetMemBlockBase(out, (void**)&dst) < 0) { why = "no memory"; break; }
-        if (!readAt(fd, fileOff + srcOff, packed ? base : dst, srcSize)) { why = "texture not read"; break; }
-        if (packed) {
-            if (!g_pafOpt[OPT_DECOMPRESS].fn) { why = "no Decompress"; break; }
-            const int32_t rc = ((DecompressFn)g_pafOpt[OPT_DECOMPRESS].fn)(dst, size, base, srcSize, 1 /* zlib */);
-            if (rc < 0 || sceClibMemcmp(dst, "MIG.", 4)) {
-                logLine("jacket: Decompress 0x%08X", (unsigned)rc);
-                why = "not unpacked";
-                break;
-            }
-        }
+        if ((why = readTexture(fd, fileOff, t[0], base, dst))) break;
         g_jacketData = dst;
         g_jacketSize = size;
         out = -1;  // kept
@@ -1415,12 +1601,13 @@ void loadJacket() {
     if (out >= 0) ssm_sceKernelFreeMemBlock(out);
     if (mem >= 0) ssm_sceKernelFreeMemBlock(mem);
     sceIoClose(fd);
-    if (why) {
-        logLine("jacket: %s: the note instead", why);
-        return;
+    if (whyModes) logLine("shuffle and repeat: %s: no buttons for them yet", whyModes);
+    if (why) logLine("jacket: %s: the note instead", why);
+    if (g_jacketData) {
+        __sync_synchronize();
+        g_jacketReady = true;
     }
-    __sync_synchronize();
-    g_jacketReady = true;
+    return g_jacketReady && modeIconsReady();
 }
 
 // ── Covers made ahead, as the Music app does ────────────────────────────────
@@ -1432,7 +1619,7 @@ void loadJacket() {
 // the time), so the next time only new or changed files are opened. Covers
 // are made until there are kSavedMax; past that, songs make theirs when they
 // play, as before.
-#define LIBRARY_PATH "ux0:data/startscreenmusic/library.bin"
+#define LIBRARY_PATH DATA_DIR "/library.bin"
 // 'SSM2' since 1.1.3: 1.1.2's lists ('SSML') are gone through once more, so
 // albums without a cover that can be shown are kept as such too.
 const char kLibraryMagic[4] = {'S', 'S', 'M', '2'};
@@ -1514,7 +1701,7 @@ bool startPass() {
     sceClibMemset(&p, 0, sizeof(p));
     p.oldUid = p.listFd = -1;
     p.start = sceKernelGetProcessTimeWide();
-    sceIoMkdir("ux0:data/startscreenmusic", 0777);
+    sceIoMkdir(DATA_DIR, 0777);
     sceIoMkdir(COVER_DIR, 0777);
     sceClibStrncpy(g_passPath, "ux0:music", sizeof(g_passPath));
     p.dirs[0] = sceIoDopen(g_passPath);
@@ -1527,7 +1714,7 @@ bool startPass() {
         uint32_t count = 0;
         if (sceIoRead(fd, magic, 4) == 4 && !sceClibMemcmp(magic, kLibraryMagic, 4) && sceIoRead(fd, &count, 4) == 4 &&
             count > 0 && count <= (uint32_t)kLibMax) {
-            p.oldUid = allocBlock("StartScreenMusicLibrary", count * sizeof(LibEntry), (uint8_t**)&p.old);
+            p.oldUid = allocBlock("StartScreenPlusLibrary", count * sizeof(LibEntry), (uint8_t**)&p.old);
             if (p.oldUid < 0) {
                 sceIoClose(fd);
                 sceIoDclose(p.dirs[0]);
@@ -1682,7 +1869,8 @@ bool passStep() {
 
 int coverThread(SceSize, void*) {
     findOpt();
-    loadJacket();
+    int picturesLeft = loadPictures() ? 0 : 12;  // short of memory now: again as this thread wakes
+    waitForMigration();  // the covers' folder may be moving to its new name
 
     Want w, last;
     sceClibMemset(&last, 0, sizeof(last));
@@ -1699,6 +1887,7 @@ int coverThread(SceSize, void*) {
             g_forgetCovers = false;
             forgetCovers();
         }
+        if (picturesLeft && !g_pass.active) picturesLeft = loadPictures() ? 0 : picturesLeft - 1;
         if ((g_libraryWanted || g_passWaits) && !g_pass.active) {
             if (g_libraryWanted) g_passWaits = 12;  // a minute
             g_libraryWanted = false;
@@ -1741,28 +1930,34 @@ int coverThread(SceSize, void*) {
 // ── The panel ───────────────────────────────────────────────────────────────
 // The quick menu's own proportions (bar 380 long, speakers outside it,
 // buttons 106 x 46 spaced 137 under it, 62 lower), the whole panel scaled
-// evenly into the clock's box: 504 quick-menu units across -> screen x 60
-// (the date's and hours' left edge) to 430 (the minutes' fixed right edge,
-// power_manage_plugin's layout), top at y 80: as far below the top of the
-// start screen's frame (y 64) as the clock's digits end above its bottom
-// (495 and 511), 16 pixels (measured on screenshots). 208 pixels high.
-const float kPanelWidth = 370, kPanelHeight = 208;
+// evenly into the content of one of the start screen's slots (notify_panel.h:
+// 370 x 196, 7 empty pixels inside its glass). 1.1.5's
+// widget, 504 units at 370 pixels, drew 370 x 210 by its ink; at 342 / 504
+// it draws 342 x 194 (the cover's top left, the speaker's and the buttons'
+// last soft pixels, placed by the pixels their edges land on, as 1.1.5's were
+// measured on the Vita), so the spare 28 x 2 splits into whole pixels, 14 on
+// each side and 1 above and below: dead centre in the content.
+const float kPanelWidth = 342, kPanelInkHeight = 194;
 const float kPanelScale = kPanelWidth / 504.0f;
+const float kSpareX = (kSlotGlassW - 2 * kContentInset - kPanelWidth) / 2;      // 14
+const float kSpareY = (kSlotGlassH - 2 * kContentInset - kPanelInkHeight) / 2;  // 1
 float panelScale() { return kPanelScale; }
-float g_panelLeft = 60, g_panelTop = 80;  // where the panel is, for the clock (see placePanel)
+// Where the panel is now: the layout (notify_panel.cpp) moves it between the
+// slots. Its parts keep the places addPanel gave them (from g_baseLeft,
+// g_baseTop); their groups move.
+float g_panelLeft = 68, g_panelTop = 81;  // where the panel is, for the clock (see placePanel)
+float g_baseLeft = 68, g_baseTop = 81;    // where addPanel laid it out
 // A panel point in its group's units: the groups sit at the page's centre
 // (screen 480, 272) and are scaled about it; y up.
-float localX(float nx) { return (g_panelLeft - 480) / kPanelScale + nx; }
-float localY(float ny) { return (272 - g_panelTop) / kPanelScale - ny; }
+float localX(float nx) { return (g_baseLeft - 480) / kPanelScale + nx; }
+float localY(float ny) { return (272 - g_baseTop) / kPanelScale - ny; }
 
 // A theme can move the clock (theme.xml's m_dateLayout): bottom left (the
 // start screen's own, 0 and 3), top left (1) or bottom right (2). The panel
-// stays on the left, lined up with the clock:
-//   clock bottom left: the panel top left, above it, as above;
-//   clock top left: the panel bottom left, below it, 16 pixels above the
-//     frame's bottom, as the clock's digits sit;
-//   clock bottom right: the panel bottom left, level with it;
-//   clock top right (no layout puts it there): the panel top left, level.
+// alone is in line with the clock (panel_slots.h; with the notifications too,
+// notify_panel.cpp's layout moves it): the top left slot above a bottom left
+// one, the bottom left slot below a top left one or beside a bottom right one.
+// No layout puts the clock top right.
 // Read from where the clock's group is laid out (centred, y up): x above 0
 // is the right, y above 0 the top. Measured: bottom left -430, -222; top
 // left -430, 59; bottom right 54, -222.
@@ -1772,13 +1967,13 @@ struct PosAccess : paf::ui::Widget {
 };
 
 void placePanel(paf::ui::Widget* page) {
-    g_panelLeft = 60;
-    g_panelTop = 80;
+    g_panelLeft = kSlotGlassX[0] + kContentInset + kSpareX;
+    g_panelTop = kSlotGlassY[0] + kContentInset + kSpareY;
     paf::ui::Widget* clock = findChild(page, kClockCorner);
     if (!clock) return;
     const float* p = static_cast<const PosAccess*>(clock)->pos();
     const bool right = p[0] > 0, top = p[1] > 0;
-    if (right != top) g_panelTop = 511 - 16 - kPanelHeight;  // the panel bottom left
+    if (right != top) g_panelTop = kSlotGlassY[1] + kContentInset + kSpareY;  // the bottom left slot
 }
 
 // Parts of the quick menu's Music row, by id.
@@ -1788,7 +1983,7 @@ const uint32_t kNoteIcon = 0xE219E0DE, kHeading = 0x90E6251E, kTitle = 0x66FDAFE
 const uint32_t kPrev = 0x9F6A44DA, kPlay = 0x56734CD1, kNext = 0x6CA674D6;
 const uint32_t kPrevIcon = 0xD639AB27, kPlayIcon = 0xE057A7D0, kPauseIcon = 0xB26E4562,
                kNextIcon = 0x6FA104CC;
-const uint32_t kRowTemplate = 0x8B23313D, kClockGroup = 0xCDB7FA69, kDateText = 0xC8692D70;
+const uint32_t kRowTemplate = 0x8B23313D, kClockGroup = 0xCDB7FA69;
 const uint32_t kUnknown = 0xB8A55B5E;  // impose_plugin's "Unknown"
 
 const wchar_t* sonyString(uint32_t id) {
@@ -1800,7 +1995,8 @@ const wchar_t* sonyString(uint32_t id) {
 }
 
 // This start screen's parts (valid while g_screenAlive).
-paf::ui::Widget *g_groups[4], *g_titleLine, *g_artistLine, *g_playIcon, *g_pauseIcon, *g_cover;
+const int kGroups = 5;  // two of the panel's, two of the song's time, and shuffle and repeat's
+paf::ui::Widget *g_groups[kGroups], *g_titleLine, *g_artistLine, *g_playIcon, *g_pauseIcon, *g_cover;
 paf::ui::SlideBar* g_bar;
 uint32_t g_barVtable;  // checked before each write, as a second guard
 int g_shownSeq = -1;   // the music state the panel shows
@@ -1824,17 +2020,21 @@ paf::graph::SurfacePool* g_pool;  // power_manage_plugin's
 
 extern paf::ui::Widget* g_glass[3];
 extern paf::ui::Widget* g_timeLine;
-extern paf::ui::Widget* g_dateText;
+extern paf::ui::Widget *g_modeButtons[kModes], *g_modeIcons[kModes], *g_clockGroup;
 void showGlass(bool on);
+extern int g_touchCount;
 void screenGone(int gen) {
     if (gen == g_screenGen) {
         g_screenAlive = false;
+        wallpaperGone();
         g_bar = NULL;
         g_cover = NULL;
         g_glass[0] = g_glass[1] = g_glass[2] = NULL;
         g_timeLine = NULL;
-        g_dateText = NULL;
+        g_clockGroup = NULL;
+        for (int i = 0; i < kModes; i++) g_modeButtons[i] = g_modeIcons[i] = NULL;
         g_panelShown = false;
+        g_touchCount = 0;
     }
 }
 
@@ -1938,14 +2138,13 @@ const float kCoverUnits = 150;
 void showPicture(paf::graph::Surface* s) {
     giveTexture(g_cover, s);
     const int w = s->GetWidth();
-    setScale(g_cover, w > 0 ? kCoverUnits / w : 1);
+    scaleOrHide(g_cover, w > 0 ? kCoverUnits / w : 1);
     s->UnsafeRelease();
 }
 
 // No motion: like the clock, the panel is simply there when the start screen
 // lights up, and a new song's text and cover just replace the old ones, as
 // the clock's digits do.
-float g_coverRgb[3] = {1, 1, 1};  // white for a cover; the theme's for the jacket and note
 
 // What the cover square should show: the song's cover, else Sony's
 // no-cover jacket, else nothing (kShowNote).
@@ -1962,8 +2161,7 @@ int coverWant() {
 // in the pool is let go, but drawn at no size. The note itself never shows.
 void showNote() {
     if (g_noteTex) giveTexture(g_cover, g_noteTex);
-    setScale(g_cover, 0);
-    sceClibMemcpy(g_coverRgb, g_tint, sizeof(g_coverRgb));
+    scaleOrHide(g_cover, 0);
     g_coverShows = kShowNote;
 }
 
@@ -1987,7 +2185,6 @@ void swapCover() {
         g_uiCover.pinned = pinned;
         if (s) {
             showPicture(s);
-            g_coverRgb[0] = g_coverRgb[1] = g_coverRgb[2] = 1;
             g_coverShows = want;
             g_coverRetries = 0;
             return;
@@ -1995,8 +2192,7 @@ void swapCover() {
         if (++g_coverRetries < kCoverRetries) return;
         g_coverRetries = 0;
         logLine("cover: not loaded (no room in either texture pool)");
-        g_uiCover.failed = true;
-        freeUiCover();
+        g_uiCover.failed = true;  // kept: the next start screen tries it again
         want = coverWant();
     }
     if (want == kShowJacket) {
@@ -2004,7 +2200,6 @@ void swapCover() {
         paf::graph::Surface* j = loadImage("jacket", g_jacketData, g_jacketSize, pinned);
         if (j) {
             showPicture(j);
-            sceClibMemcpy(g_coverRgb, g_tint, sizeof(g_coverRgb));
             g_coverShows = kShowJacket;
             g_coverRetries = 0;
             return;
@@ -2017,24 +2212,27 @@ void swapCover() {
     showNote();
 }
 
-// The cover square, every UI tick while the panel is up.
+// The cover square, every UI tick while the panel is up. A cover or Sony's
+// no-cover square is never recoloured: white, as addPanel left it.
 void applyCover() {
     if (!g_screenAlive || !g_cover || !g_panelShown || coverWant() == g_coverShows) return;
     swapCover();
-    setV4(PAF_SET_COLOR, 0x10001, g_cover, g_coverRgb[0], g_coverRgb[1], g_coverRgb[2], 1);
 }
 
 // The volume bar: 380 units from panel x 59, at panel y 200.
-const float kBarWidth = 380 * kPanelScale;
+float barWidth() { return 380 * kPanelScale; }
 float barLeft() { return g_panelLeft + 59 * kPanelScale; }
 float barY() { return g_panelTop + 200 * kPanelScale; }
-int g_volShown = -1;
+int g_volShown = -1;    // a step
+SceInt64 g_volSetAt;  // when the bar last set it: what the player says is behind for a moment
+volatile bool g_pollSoon;  // a press: the music thread looks again at once
+int g_volWanted = -1;  // a step for the music thread to send, the newest only; -1: none (atomics only)
 bool g_dragging, g_touching;
 // A tap on a button the plugin saw itself: for when something of the start
 // screen's lies over the panel (a notification that came in standby takes
 // the buttons' touches; the bar's are read here already). Fired a moment
 // after the finger lifts, unless the button fired first.
-int g_tapButton = -1;      // the button the finger landed on
+int g_tapButton = -1;      // the button the finger landed on (kTapCommands)
 int g_tapX, g_tapY;        // where
 int g_tapWait;             // ticks until the tap fires itself
 // One press a tap, whichever comes first: the button's own, or the tap
@@ -2042,9 +2240,15 @@ int g_tapWait;             // ticks until the tap fires itself
 // come after it: two presses would pause and play again, or skip twice).
 int g_tapSeq, g_tapPressedSeq = -1;  // taps landed; the last one a press was made for
 SceUInt64 g_tapPressedAt;
-const float kButtonX[3] = {112, 249, 387}, kButtonY = 262;  // panel units (see the layout below)
+const float kButtonX[3] = {79 / kPanelScale, 170 / kPanelScale, 261 / kPanelScale};  // panel units (see addPanel's layout)
+const float kButtonY = 262;
+// Shuffle and repeat take a finger from the panel's content edge to where previous's
+// and next's begins and ends: its middle and half its width, in pixels.
+const float kModeTouchX[kModes] = {12.5f, 328.5f}, kModeTouchHalf[kModes] = {26.5f, 27.5f};
+const uint32_t kTapCommands[3 + kModes] = {CMD_PREVIOUS, CMD_PLAY, CMD_NEXT, CMD_SHUFFLE, CMD_REPEAT};
 void press(uint32_t cmd);
 void pressForTap(uint32_t cmd);
+paf::ui::Widget* buttonOf(uint32_t cmd);
 
 struct PeekBar : paf::ui::SlideBar {
     static void set(paf::ui::SlideBar* w, float v) {
@@ -2068,7 +2272,7 @@ void drawKnob(float f) {
 void showVolume(int vol) {
     if (!g_screenAlive || !g_bar || *(const uint32_t*)g_bar != g_barVtable || vol == g_volShown) return;
     g_volShown = vol;
-    PeekBar::set(g_bar, vol / 30.0f);
+    PeekBar::set(g_bar, (float)vol / kVolumeSteps);
 }
 
 // Every UI tick while the panel is up: a finger that lands on the bar's
@@ -2081,12 +2285,11 @@ void driveBar() {
         return;
     }
     if (g_settle && !g_dragging) {  // half the way to the step a tick, then on it
-        const float step = g_volShown / 30.0f;
+        const float step = (float)g_volShown / kVolumeSteps;
         drawKnob(--g_settle ? step + (g_knob - step) * 0.5f : step);
     }
     if (g_tapWait && !--g_tapWait && g_tapPressedSeq != g_tapSeq && g_tapButton >= 0) {
-        const uint32_t cmds[3] = {CMD_PREVIOUS, CMD_PLAY, CMD_NEXT};
-        pressForTap(cmds[g_tapButton]);
+        pressForTap(kTapCommands[g_tapButton]);
         g_tapButton = -1;
     }
     SceTouchData t;
@@ -2106,31 +2309,43 @@ void driveBar() {
         g_tapButton = -1;
         g_tapWait = 0;
         g_tapSeq++;
+        if (sonyScreenOver(g_bar)) return;  // the finger is on it, not on the panel under it
         for (int i = 0; i < 3; i++) {
             const float bx = g_panelLeft + kButtonX[i] * kPanelScale, by = g_panelTop + kButtonY * kPanelScale;
             if (x > bx - 40 && x < bx + 40 && y > by - 20 && y < by + 20) g_tapButton = i;
         }
+        for (int i = 0; i < kModes; i++) {
+            const float off = x - (g_panelLeft + kModeTouchX[i]), by = g_panelTop + kButtonY * kPanelScale;
+            if (g_modeButtons[i] && off > -kModeTouchHalf[i] && off < kModeTouchHalf[i] && y > by - 20 && y < by + 20)
+                g_tapButton = 3 + i;
+        }
+        if (g_tapButton >= 0) clickLanded(buttonOf(kTapCommands[g_tapButton]));
         g_tapX = x;
         g_tapY = y;
     } else if (g_tapButton >= 0 && (x - g_tapX) * (x - g_tapX) + (y - g_tapY) * (y - g_tapY) > 20 * 20) {
         g_tapButton = -1;  // a drag (the peel), not a tap
     }
+    if (!landed && (g_tapButton >= 0 || g_dragging) && sonyScreenOver(g_bar)) {  // one came up under it: it has it
+        g_tapButton = -1;
+        g_dragging = false;
+        return;
+    }
     if (!g_dragging) {
-        if (!landed || x < barLeft() - 30 || x > barLeft() + kBarWidth + 30 || y < barY() - 30 || y > barY() + 30)
+        if (g_tapButton >= 3) return;  // the ends of the bar's row are over shuffle's and repeat's
+        if (!landed || x < barLeft() - 30 || x > barLeft() + barWidth() + 30 || y < barY() - 30 || y > barY() + 30)
             return;
         g_dragging = true;
     }
-    float f = (x - barLeft()) / kBarWidth;
+    float f = (x - barLeft()) / barWidth();
     f = f < 0 ? 0 : f > 1 ? 1 : f;
-    const int vol = (int)(f * 30 + 0.5f);
+    const int vol = (int)(f * kVolumeSteps + 0.5f);
     if (vol != g_volShown) {
-        sceAVConfigSetSystemVol(vol);
-        // The volume the system took: with AVLS on, it stops at its limit,
-        // and so does the knob, as on the quick menu's bar.
-        int real;
-        g_volShown = sceAVConfigGetSystemVol(&real) >= 0 ? real : vol;
+        __atomic_store_n(&g_volWanted, vol, __ATOMIC_RELEASE);
+        g_pollSoon = true;
+        wake(g_wakeMusic);
+        g_volShown = vol;
+        g_volSetAt = sceKernelGetProcessTimeWide();
     }
-    if (g_volShown < vol && f > g_volShown / 30.0f) f = g_volShown / 30.0f;
     g_settle = 0;
     drawKnob(f);
 }
@@ -2139,7 +2354,36 @@ void driveBar() {
 char g_listenerMem[3][sizeof(Listener)] __attribute__((aligned(8)));
 Listener* g_listeners[3];
 
-volatile bool g_pollSoon;  // a press: the music thread looks again at once
+
+// Presses for the music thread to send, in order: the service can take a while to
+// answer, and SceShell's screen would wait for it.
+volatile uint32_t g_cmds[8];
+volatile int g_cmdsIn, g_cmdsOut;  // put in by the UI thread, taken out by the music thread
+void sendCommands() {
+    while (g_cmdsOut != __atomic_load_n(&g_cmdsIn, __ATOMIC_ACQUIRE)) {
+        const uint32_t cmd = g_cmds[g_cmdsOut & 7];
+        if (cmd == CMD_PREVIOUS) previousSong();
+        else if (cmd >= CMD_SHUFFLE) askMode((int)(cmd - CMD_SHUFFLE));
+        else musicCommand(cmd);
+        __atomic_store_n(&g_cmdsOut, g_cmdsOut + 1, __ATOMIC_RELEASE);
+    }
+    // Emptied once it is set, unless the finger has gone on to another meanwhile.
+    for (int vol; (vol = __atomic_load_n(&g_volWanted, __ATOMIC_ACQUIRE)) >= 0;) {
+        setMusicVolume(vol);
+        __atomic_compare_exchange_n(&g_volWanted, &vol, -1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+}
+
+// False: eight are still waiting (the service doesn't answer), and this one isn't sent.
+bool queueCommand(uint32_t cmd) {
+    if (g_cmdsIn - __atomic_load_n(&g_cmdsOut, __ATOMIC_ACQUIRE) >= 8) return false;
+    g_cmds[g_cmdsIn & 7] = cmd;
+    __atomic_store_n(&g_cmdsIn, g_cmdsIn + 1, __ATOMIC_RELEASE);
+    g_fastPolls = 12;  // what it does shows as soon as the service has it
+    g_pollSoon = true;
+    wake(g_wakeMusic);
+    return true;
+}
 
 // Play and pause show at once, as the quick menu's do, not when the music
 // service next says so; for a moment, until it does, what it says before is
@@ -2162,42 +2406,77 @@ void releaseHold() {
 }
 
 void press(uint32_t cmd) {
-    if (cmd == CMD_PLAY && g_playState == 1) cmd = CMD_STOP;  // one button: pause while playing
-    if (cmd == CMD_PLAY || cmd == CMD_STOP) {
+    if (cmd >= CMD_SHUFFLE) {
+        const int mode = (int)(cmd - CMD_SHUFFLE);
+        ModeAsk& a = g_asks[mode];
+        if (!a.take(modeNext(mode, g_now[g_nowIdx].modes[mode]))) logLine("%s: pressed again before the last press was answered: let go", kModeNames[cmd - CMD_SHUFFLE]);
+        else if (!queueCommand(cmd)) a.drop();
+        return;
+    }
+    if (cmd == CMD_PLAY && g_playState == 1) cmd = CMD_PAUSE;  // one button: pause while playing
+    if (cmd == CMD_PLAY || cmd == CMD_PAUSE) {
         g_heldPlaying = cmd == CMD_PLAY;
         g_heldUntil = sceKernelGetProcessTimeWide() + 1500000;
         showPlaying(g_heldPlaying);
     }
-    musicCommand(cmd);
-    g_fastPolls = 12;  // the new song shows as soon as the service has it
-    g_pollSoon = true;
-    wake(g_wakeMusic);
+    queueCommand(cmd);
 }
 
 void pressForTap(uint32_t cmd) {
     g_tapPressedSeq = g_tapSeq;
+    clickSoon(buttonOf(cmd));
     press(cmd);
-    // Timed from when the press is made: just after the Vita wakes, the music
-    // service takes seconds to answer and the UI waits for it, so the
-    // button's own press for this tap can come well after the tap.
+    // Timed from when the press is made: in a slow moment the button's own
+    // press for this tap can come well after the tap.
     g_tapPressedAt = sceKernelGetProcessTimeWide();
 }
 
 void onPress(int32_t, paf::ui::Handler*, paf::ui::Event*, void* data) {
+    if (!g_panelShown) return;
     // This tap's press made already (the button's own came late): let go. A
     // press more than 1.5 s on is a tap whose landing the plugin missed.
     if (g_tapPressedSeq == g_tapSeq && sceKernelGetProcessTimeWide() - g_tapPressedAt < 1500000) return;
     pressForTap((uint32_t)(uintptr_t)data);
 }
 
+// Previous or next held: back or on through the song until let go, as the
+// quick menu's (0x41B61C, 0x41B634 and 0x41B64C on 3.65).
+char g_holdMem[2][sizeof(Listener)] __attribute__((aligned(8)));
+Listener* g_holds[2];
+bool g_scanning, g_scanOver;  // the song is being run through; the button was let go
+
+// Every tick: its end goes to the player once the button is let go, or the panel went or
+// one of Sony's screens took the finger while it was held (its end never comes then), and
+// again until it could be sent.
+void endScan() {
+    if (g_scanning && (g_scanOver || !g_screenAlive || !g_panelShown || sonyScreenOver(g_bar)) && queueCommand(CMD_SCAN_END))
+        g_scanning = false;
+}
+
+void onHold(int32_t type, paf::ui::Handler* button, paf::ui::Event*, void* data) {
+    const bool held = type == 0x10000005;  // CB_BTN_PRESS_REPEAT, again and again; else its end, or the focus gone
+    if (held) {
+        g_tapButton = -1;  // not a tap
+        g_tapWait = 0;
+        if (!g_panelShown || sonyScreenOver(g_bar)) return;
+    }
+    g_scanOver = !held;
+    // Let go after a hold: no effect left on the button, as the quick menu ends it (0x41B66A).
+    if (!held && g_scanning && button && g_pafOpt[OPT_LOOP_EFFECT].fn)
+        ((LoopEffectFn)g_pafOpt[OPT_LOOP_EFFECT].fn)((paf::ui::Widget*)button, 0, true);
+    if (held && !g_scanning) g_scanning = queueCommand((uint32_t)(uintptr_t)data);
+    else if (!held) endScan();
+}
+
 // ── The song's time ─────────────────────────────────────────────────────────
 // As the Music app shows it: played / length, on a line under the title and
-// artist. In the panel's colour (the theme's clock colour), not the Music
-// app's green: the played time bright, the length dimmer, as the artist line
-// is. The line is the artist line of a second Music row of the quick
+// artist. In the panel's colour (white, or a theme's notification text
+// colour), not the Music app's green: the played time bright, the length
+// dimmer, as the artist line is. The line is the artist line of a second Music row of the quick
 // menu's, the rest of that row hidden: Sony's own text.
 paf::ui::Widget* g_timeLine;
 const float kTimeY = 146;  // panel units, like the title (74) and artist (110)
+const float kTimeDimmed = 0.6f, kTimeLineAlpha = 0.8f;  // the length's, of a line Sony draws at 80%
 
 void showTime(const Now& n) {
     if (!g_timeLine) return;
@@ -2209,7 +2488,7 @@ void showTime(const Now& n) {
     }
     setLine(g_timeLine, 2, text);
     if (g_pafOpt[OPT_TEXT_STYLE].fn && played) {
-        static const float dim[4] __attribute__((aligned(16))) = {1, 1, 1, 0.6f};
+        static const float dim[4] __attribute__((aligned(16))) = {1, 1, 1, kTimeDimmed};
         static const float bright[4] __attribute__((aligned(16))) = {1, 1, 1, 1};
         const TextStyleFn style = (TextStyleFn)g_pafOpt[OPT_TEXT_STYLE].fn;
         style(g_timeLine, 2 /* colour */, 0, sceClibStrnlen(text, sizeof(text)), dim);
@@ -2217,61 +2496,137 @@ void showTime(const Now& n) {
     }
 }
 
-// ── The theme's clock colour ────────────────────────────────────────────────
-// The panel takes the colour a theme gives the clock (white without one).
-// Where it is: the date's colour, or its text's (a theme sets the text's;
-// the date's own reads white, and the text's can come after the panel is
-// made, so it is read again when the panel shows). On the Vita a widget
-// colour's alpha is its top byte, whatever the headers' getters say (Vita
-// Shell Companion: the quick menu's lines read D8FFFFFF and CCFFFFFF); the
-// colour below it is taken as blue, green, red, the GPU's byte order.
-paf::ui::Widget* g_dateText;  // valid while g_screenAlive
+// ── The panel's colours ─────────────────────────────────────────────────────
+// Without a custom theme: white parts, and the lines in the quick menu's own
+// colours (title 85%, artist 80% white, impose_plugin's styles). With one:
+// as Sony's notification rows take the theme, every word and part in its
+// notification text colour (the cover square aside).
 paf::ui::Widget *g_buttons[3], *g_icons[4];
+const uint32_t kSpeakers[2] = {0xF3B49B81, 0x078CC968};  // the bar's two speaker planes
 
-// The colour read into g_tint; true if it changed.
-bool readTint() {
-    float t[3] = {1, 1, 1};
-    if (g_dateText) {
-        const uint32_t c = g_dateText->GetColor32();
-        float v[4] __attribute__((aligned(16))) = {1, 1, 1, 0};
-        if (c >> 24 && (c & 0xFFFFFF) != 0xFFFFFF) {
-            t[0] = (c & 0xFF) / 255.0f;
-            t[1] = (c >> 8 & 0xFF) / 255.0f;
-            t[2] = (c >> 16 & 0xFF) / 255.0f;
-        } else if (g_pafOpt[OPT_TEXT_STYLE_GET].fn &&
-                   ((TextStyleGetFn)g_pafOpt[OPT_TEXT_STYLE_GET].fn)(g_dateText, 2 /* colour */, 0, v) >= 0 && v[3] > 0) {
-            t[0] = v[0];
-            t[1] = v[1];
-            t[2] = v[2];
-        }
-    }
-    if (!sceClibMemcmp(t, g_tint, sizeof(t))) return false;
-    sceClibMemcpy(g_tint, t, sizeof(t));
-    logLine("theme: clock colour %d %d %d", (int)(t[0] * 255), (int)(t[1] * 255), (int)(t[2] * 255));
-    return true;
+// Shuffle's and repeat's pictures, in the panel's ink: on as it is, off dimmed as the
+// song's length is beside the time played.
+paf::ui::Widget *g_modeButtons[kModes], *g_modeIcons[kModes];
+int g_modeShown[kModes];  // what each shows, -1 nothing yet
+
+void inkMode(int i) {
+    if (!g_modeIcons[i] || g_modeShown[i] < 0) return;
+    const float a = modeOn(i, g_modeShown[i]) ? 1 : kTimeDimmed * kTimeLineAlpha;
+    setV4(PAF_SET_COLOR, 0x10001, g_modeIcons[i], g_ink[0], g_ink[1], g_ink[2], g_ink[3] * a);
 }
 
-// The colour onto the panel: buttons, symbols, the bar and its knob always;
-// the lines only for a theme's colour (else they keep the quick menu's own
-// alphas, title 85%, artist 80%).
-void applyTint() {
+// Every tick: a press shows at once, as play's does, and what the service says from when
+// it has answered it (or hasn't in 2 s).
+void showModes() {
+    const Now& n = g_now[g_nowIdx];
+    for (int i = 0; i < kModes; i++) {
+        const int v = g_asks[i].showing(n.modes[i]);
+        if (!g_modeIcons[i] || v == g_modeShown[i]) continue;
+        paf::graph::Surface* s = modeIcon(modeIconOf(i, v));
+        if (!s) continue;
+        giveTexture(g_modeIcons[i], s);
+        g_modeShown[i] = v;
+        inkMode(i);
+    }
+}
+
+void applyInk() {
+    float edge[4], bg[4], font[4];
+    const bool themed = notifyThemeColours(edge, bg, font);
+    if (themed) sceClibMemcpy(g_ink, font, sizeof(g_ink));
+    else g_ink[0] = g_ink[1] = g_ink[2] = g_ink[3] = 1;
     for (int i = 0; i < 3; i++)
-        if (g_buttons[i]) setTint(g_buttons[i]);
+        if (g_buttons[i]) setInk(g_buttons[i]);
     for (int i = 0; i < 4; i++)
-        if (g_icons[i]) setTint(g_icons[i]);
+        if (g_icons[i]) setInk(g_icons[i]);
+    for (int i = 0; i < kModes; i++) inkMode(i);
     if (g_bar) {
-        setTint(g_bar);
-        if (g_bar->GetChildrenNum() > 0) setTint(*g_bar->GetChildrenBegin());  // the knob
+        setInk(g_bar);
+        if (g_bar->GetChildrenNum() > 0) setInk(*g_bar->GetChildrenBegin());  // the knob
+        for (int i = 0; i < 2; i++) {
+            paf::ui::Widget* sp = findChild(g_bar, kSpeakers[i]);
+            if (sp) setInk(sp);
+        }
     }
-    if (tinted()) {
-        if (g_titleLine) setTint(g_titleLine);
-        if (g_artistLine) setTint(g_artistLine);
-        if (g_timeLine) setTint(g_timeLine);
+    if (themed) {
+        paf::ui::Widget* const lines[3] = {g_titleLine, g_artistLine, g_timeLine};
+        for (int i = 0; i < 3; i++)
+            if (lines[i]) setInk(lines[i]);
     }
-    if (g_cover && g_coverShows == kShowJacket) {  // the no-cover jacket is in the theme's colour too
-        sceClibMemcpy(g_coverRgb, g_tint, sizeof(g_coverRgb));
-        setV4(PAF_SET_COLOR, 0x10001, g_cover, g_coverRgb[0], g_coverRgb[1], g_coverRgb[2], 1);
+}
+
+// A hidden panel takes no touches. Shrunk to nothing (scale 0) is not enough:
+// PAF still gave its buttons the taps, with their sound, on a start screen with
+// no song. So every part's touch events go off with it, with
+// PAF's own switch for them (Handler::DisableEvent), and come back as they were.
+const uint32_t kTouchEvents = 0x3C0;  // EV_POINT, EV_TOUCH, EV_GESTURE_ALL
+struct Touches {
+    paf::ui::Widget* w;
+    uint32_t events;
+};
+Touches g_touches[96];
+int g_touchCount;  // of them, while the panel is hidden; 0 while it's shown
+
+uint32_t& eventsOf(paf::ui::Widget* w) { return *(uint32_t*)((uint32_t)w + 8); }  // Handler::m_event_enable
+
+void touchesOff(paf::ui::Widget* w, int depth) {
+    if (eventsOf(w) & kTouchEvents) {
+        if (g_touchCount == (int)(sizeof(g_touches) / sizeof(g_touches[0]))) return;
+        g_touches[g_touchCount].w = w;
+        g_touches[g_touchCount++].events = eventsOf(w) & kTouchEvents;
+        eventsOf(w) &= ~kTouchEvents;
     }
+    if (depth == 6) return;
+    for (paf::list<paf::ui::Widget*>::iterator it = w->GetChildrenBegin(); it != w->GetChildrenEnd(); ++it)
+        touchesOff(*it, depth + 1);
+}
+
+// The panel's groups and glass, and its touches with them.
+float g_faded = 1;  // the panel, now
+void setPanelShown(bool on) {
+    g_faded = 1;
+    for (int i = 0; i < kGroups; i++)
+        if (g_groups[i]) show(g_groups[i], on);
+    showGlass(on);
+    if (on) {
+        for (int i = 0; i < g_touchCount; i++) eventsOf(g_touches[i].w) |= g_touches[i].events;
+        g_touchCount = 0;
+    } else if (!g_touchCount) {
+        for (int i = 0; i < kGroups; i++)
+            if (g_groups[i]) touchesOff(g_groups[i], 0);
+    }
+    g_panelShown = on;
+}
+
+// As the screen peels Sony fades its notifications in the first half and the
+// clock, which the panel is with, in the second (0x8123D8B8 on 3.65; back
+// together in 0.2 s). The panel goes with the notifications, so the two fade as
+// one; by the time the clock begins it has gone.
+void fadePanel() {
+    if (!g_screenAlive || !g_panelShown) return;
+    const float to = notifyFade();
+    if (to == g_faded) return;
+    g_faded = to;
+    const auto fade = [to](paf::ui::Widget* w) {
+        if (w) ((AlphaFn)g_paf[PAF_ALPHA].fn)(w, to, NULL, 0x10003 /* ANIM_META_ALPHA */, 0, 0.0f, NULL, NULL);
+    };
+    for (int i = 0; i < kGroups; i++) fade(g_groups[i]);
+    for (int i = 0; i < 3; i++) fade(g_glass[i]);
+}
+
+// The title or the artist, only when it has changed, as the quick menu does
+// (0x157F94 on 3.65): PAF starts a line's slide again, from its 2 seconds at
+// rest, each time its string is set, even to the same one (libpaf 0x130990). Set
+// every second with the song's time, a long title never moved while it played.
+char g_words[2][256];  // on the lines now
+bool g_wordsSet[2];    // for this start screen's lines
+
+void showWords(paf::ui::Widget* w, int slot, const char* s) {
+    if (!w || (g_wordsSet[slot] && !sceClibStrcmp(g_words[slot], s))) return;
+    copyStr(g_words[slot], s, sizeof(g_words[slot]));
+    g_wordsSet[slot] = true;
+    if (s[0]) setLine(w, slot, s);
+    else setLineW(w, slot, sonyString(kUnknown));
 }
 
 // The music state onto the panel (UI thread); a song without a title or
@@ -2279,24 +2634,16 @@ void applyTint() {
 // goes on at once, as the quick menu's does; its cover follows when ready.
 void applyMusic() {
     if (!g_screenAlive || !g_groups[0] || g_shownSeq == g_nowSeq) return;
+    if (!settingsMusic()) return;  // off in Settings: hidden, as each start screen begins
     g_shownSeq = g_nowSeq;
     const Now& n = g_now[g_nowIdx];
     if (n.shown != g_panelShown) {
-        if (n.shown && readTint()) applyTint();
-        for (int i = 0; i < 4; i++)
-            if (g_groups[i]) show(g_groups[i], n.shown);
-        showGlass(n.shown);
-        g_panelShown = n.shown;
+        if (n.shown) applyInk();
+        setPanelShown(n.shown);
     }
     if (!n.shown) return;
-    if (g_titleLine) {
-        if (n.title[0]) setLine(g_titleLine, 0, n.title);
-        else setLineW(g_titleLine, 0, sonyString(kUnknown));
-    }
-    if (g_artistLine) {
-        if (n.artist[0]) setLine(g_artistLine, 1, n.artist);
-        else setLineW(g_artistLine, 1, sonyString(kUnknown));
-    }
+    showWords(g_titleLine, 0, n.title);
+    showWords(g_artistLine, 1, n.artist);
     showTime(n);
     bool playing = n.state == 1;
     if (g_heldUntil) {
@@ -2308,10 +2655,12 @@ void applyMusic() {
 
 // ── The glass ───────────────────────────────────────────────────────────────
 // Behind the panel, so it reads on any wallpaper: Sony's own 3x3 textures,
-// stretched as Sony stretches them. The edge: the home screen's soft glass
-// rim (applauncher_plugin), white fading inward over 8 pixels, round the
-// dark. The dark: the filled box Sony made for the frame round the start
-// screen's notifications (power_manage_plugin), in black at 50%. PAF draws
+// stretched as Sony stretches them. The edge: the frame Sony draws round the
+// start screen's notifications (power_manage_plugin's 0xE1E2F764, a 2 pixel
+// edge from its outside with corners about 10 round, in white at 24% as Sony
+// draws it). Inside it, 2 pixels in as Sony's notification rows sit: the
+// dark, a filled box from the same plugin in black at 50% (Sony's rows are
+// white at 12%, too faint for the panel's grey lines on a bright wallpaper). PAF draws
 // only that box's top corners right (it is 44 texels in a texture 48 wide;
 // its bottom ones come out square), so the dark is two halves of it, the
 // lower one turned round: four top corners. (A picture of the whole dark,
@@ -2321,18 +2670,17 @@ void applyMusic() {
 // their touches.
 const uint32_t kPlateTemplate = 0x1FF37238;  // a quick menu row (hidden) and its divider
 const uint32_t kFillTex = 0x3982F37E;
-const uint32_t kRimTex = 0xD8CDFAE1;  // applauncher_plugin's: clear for its first 5 pixels
-const float kRimSpill = 5;
-// Round the panel with the widget dead centre in it, measured by what the
-// Vita draws: the cover is at the panel's left and top; the volume icon's
-// last (soft) pixel is a pixel in from its right, the buttons' a pixel up from
-// its bottom. The glass's edge is then 8 pixels from all of them, on every
-// side (tools/check_centring.py measures it on every make).
-const float kGlassLeft = 10, kGlassRight = 10, kGlassTop = 10, kGlassBottom = 12;
-const float kFillInset = 2;
-const float kGlassDark = 0.50f;  // the dark's alpha: half, so the lines read on bright wallpapers too
-paf::graph::Surface *g_fillTex, *g_rimTex;  // held for good
-paf::ui::Widget* g_glass[3];                  // the dark's halves and the edge (valid while g_screenAlive)
+const uint32_t kFrameTex = 0xE1E2F764;  // power_manage_plugin's: its edge starts at its outside
+const float kFrameEdge = 2;              // the frame's solid edge, which the dark sits inside
+const float kFrameAlpha = 0.24f;         // as Sony draws it round the notifications
+// The glass is the panel's slot (386 x 212), the widget dead centre in its
+// content (kSpareX, kSpareY): the glass's edge 22 pixels from the widget's ink
+// across and 9 down, on both sides (tools/check_centring.py measures it on
+// every make and on every screenshot make log brings back).
+// The dark's alpha is the settings' (settingsGlass): half as standard, so the
+// lines read on bright wallpapers too.
+paf::graph::Surface *g_fillTex, *g_frameTex;  // held for good
+paf::ui::Widget* g_glass[3];                    // the dark's halves and the frame (valid while g_screenAlive)
 
 struct PlaneAccess : paf::ui::Plane {
     paf::graph::PlaneObj* obj() const { return m_planeobj; }
@@ -2373,7 +2721,7 @@ paf::ui::Widget* openPlate(paf::Plugin* impose, paf::ui::Widget* parent) {
         logLine("glass: %d parts added", count - before);
         return NULL;
     }
-    setScale(added[0], 0);  // the row
+    scaleOrHide(added[0], 0);  // the row
     setSize(added[1], 0, 0);  // nothing until dressed
     return added[1];
 }
@@ -2404,9 +2752,27 @@ void dressGlass(int i, paf::graph::Surface* tex, float left, float top, float ri
     setV4(PAF_SET_COLOR, 0x10001, w, r, g, b, a);
 }
 
+// The glass round the panel where it is now. With a custom theme, Sony's
+// notification colours as its rows take them: the theme's border on the
+// frame, and its background, when it sets one, in place of the dark.
+void dressPanelGlass() {
+    // The frame's outside is the slot's glass; the dark kFrameEdge inside it.
+    const float left = g_panelLeft - kSpareX - kContentInset, top = g_panelTop - kSpareY - kContentInset,
+                right = left + kSlotGlassW, bottom = top + kSlotGlassH,
+                middle = (float)(int)((top + bottom) / 2);  // on a whole pixel
+    const float dark = kFrameEdge;
+    // A theme without a notification background (alpha 0) meant none: no fill.
+    float edge[4] = {1, 1, 1, kFrameAlpha}, fill[4] = {0, 0, 0, settingsGlass()}, font[4];
+    notifyThemeColours(edge, fill, font);
+    paf::graph::Surface* const fillTex = fill[3] > 0 ? g_fillTex : NULL;
+    dressGlass(0, fillTex, left + dark, top + dark, right - dark, middle, false, fill[0], fill[1], fill[2], fill[3]);
+    dressGlass(1, fillTex, left + dark, middle, right - dark, bottom - dark, true, fill[0], fill[1], fill[2], fill[3]);
+    dressGlass(2, g_frameTex, left, top, right, bottom, false, edge[0], edge[1], edge[2], edge[3]);
+}
+
 void showGlass(bool on) {
     for (int i = 0; i < 3; i++)
-        if (g_glass[i]) setScale(g_glass[i], on ? 1.0f : 0.0f);
+        if (g_glass[i]) scaleOrHide(g_glass[i], on ? 1.0f : 0.0f);
 }
 
 // The quick menu's Music row opened at the end of parent: its heading and
@@ -2431,7 +2797,7 @@ bool openRow(paf::Plugin* impose, paf::ui::Widget* parent, paf::ui::Widget** hea
     if (count < 4) return false;
     *heading = added[count % 3];
     *controls = added[(count + 1) % 3];
-    setSize(added[(count + 2) % 3], 0, 0);  // the divider
+    scaleOrHide(added[(count + 2) % 3], 0);  // the divider
     for (int i = 0; i < 2; i++) {
         paf::ui::Widget* g = i ? *controls : *heading;
         setPos(g, 0, 0);
@@ -2440,10 +2806,24 @@ bool openRow(paf::Plugin* impose, paf::ui::Widget* parent, paf::ui::Widget** hea
     return true;
 }
 
-// Every child of group but keep, hidden.
-void keepOnly(paf::ui::Widget* group, paf::ui::Widget* keep) {
-    for (paf::list<paf::ui::Widget*>::iterator it = group->GetChildrenBegin(); it != group->GetChildrenEnd(); ++it)
-        if (*it != keep) setScale(*it, 0);
+// w and all in it take no touches, for good (setPanelShown gives back only
+// what was still on).
+void noTouches(paf::ui::Widget* w, int depth) {
+    eventsOf(w) &= ~kTouchEvents;
+    if (depth == 6) return;
+    for (paf::list<paf::ui::Widget*>::iterator it = w->GetChildrenBegin(); it != w->GetChildrenEnd(); ++it)
+        noTouches(*it, depth + 1);
+}
+
+// Every child of group but the ones to keep, hidden.
+void keepOnly(paf::ui::Widget* group, paf::ui::Widget* const* keep, int n) {
+    for (paf::list<paf::ui::Widget*>::iterator it = group->GetChildrenBegin(); it != group->GetChildrenEnd(); ++it) {
+        bool kept = false;
+        for (int i = 0; i < n; i++) kept |= *it == keep[i];
+        if (kept) continue;
+        scaleOrHide(*it, 0);
+        noTouches(*it, 0);
+    }
 }
 
 // The song's time: from a second Music row, opened before the panel's (see
@@ -2457,8 +2837,8 @@ void addTimeLine(paf::Plugin* impose, paf::ui::Widget* parent) {
     show(heading, false);
     show(controls, false);
     g_timeLine = findChild(controls, kArtist);
-    keepOnly(heading, NULL);
-    keepOnly(controls, g_timeLine);
+    keepOnly(heading, NULL, 0);
+    keepOnly(controls, &g_timeLine, 1);
     if (!g_timeLine) {
         logLine("time line not found");
         return;
@@ -2467,14 +2847,92 @@ void addTimeLine(paf::Plugin* impose, paf::ui::Widget* parent) {
     setPos(g_timeLine, localX(170) + 364, localY(kTimeY) + 20);
 }
 
-void addPanel(paf::ui::Widget* page) {
-    if (!findPaf()) return;
+// ── Shuffle and repeat ──────────────────────────────────────────────────────
+// Beside previous and next: a third Music row's previous and next buttons (Sony's press,
+// glow and sound), without their dark plate, as the Music app has the two, and its own
+// pictures on them. Pixels from the panel's left edge. Well lit (tools/check_centring.py):
+// shuffle 0 to 21, previous 45 to 112, play 136 to 203, next 227 to 294, repeat 318 to
+// 340. So shuffle begins where the cover and the small speaker do, repeat ends where the
+// big speaker does, and 23 are between all five; the buttons are 11
+// round their pictures and inside the content (-14 to 355). Repeat's two pictures are in
+// one place, by the arrow: the 1 of repeat one comes beside it, past that line. (The arrow
+// is left of the middle of Sony's picture, to leave room for the 1.)
+const float kModePictureX[kModes] = {10.6f, 332.55f};  // the middle of its 64 x 64
+const float kModeButtonX[kModes] = {11, 329.5f};   // the middle of its button
+const float kModeButtonW[kModes] = {44, 45};
+const float kButtonHeight = 46;  // panel units, as previous's
+
+paf::ui::Widget* g_clockGroup;  // what the panel is in
+bool g_modesTried;              // on this start screen
+char g_modeListenerMem[kModes][sizeof(Listener)] __attribute__((aligned(8)));
+Listener* g_modeListeners[kModes];
+
+// Once their pictures are there. Opened last, over the panel's other parts, whose
+// groups would take the touches (as the time's did, see addPanel); its own group is made
+// no size, as the ones round the Music LiveArea's buttons are, so it takes none of theirs.
+void addModes() {
+    g_modesTried = true;
+    paf::graph::Surface* const blank = modeIconBlank();
+    for (int i = 0; i < kModeIcons; i++)
+        if (!modeIcon(i)) return;
+    paf::ui::Widget *heading, *controls;
+    if (!blank || !openRow(g_impose, g_clockGroup, &heading, &controls)) return;
+    scaleOrHide(heading, 0);
+    noTouches(heading, 0);
+    const uint32_t buttons[kModes] = {kPrev, kNext}, icons[kModes] = {kPrevIcon, kNextIcon};
+    paf::ui::Widget* keep[2 * kModes];
+    for (int i = 0; i < kModes; i++) {
+        keep[i] = findChild(controls, buttons[i]);
+        keep[kModes + i] = findChild(controls, icons[i]);
+    }
+    keepOnly(controls, keep, 2 * kModes);
+    if (!keep[0] || !keep[1] || !keep[2] || !keep[3]) {
+        scaleOrHide(controls, 0);
+        noTouches(controls, 0);
+        logLine("shuffle and repeat: the row's buttons not found");
+        return;
+    }
+    setSize(controls, 0, 0);
+    setPos(controls, g_panelLeft - g_baseLeft, g_baseTop - g_panelTop);  // (moved since addPanel)
+    for (int i = 0; i < kModes; i++) {
+        paf::ui::Widget *b = keep[i], *icon = keep[kModes + i];
+        TexRef none(blank);
+        b->SetTexture(none.ptr, 0 /* PlaneButton::OBJ_IMAGE: its plate */, 0);
+        setSize(b, kModeButtonW[i] / kPanelScale, kButtonHeight);
+        setPos(b, localX(kModeButtonX[i] / kPanelScale), localY(kButtonY));
+        setPos(icon, localX(kModePictureX[i] / kPanelScale), localY(kButtonY));
+        noTouches(icon, 0);
+        if (!g_modeListeners[i])
+            g_modeListeners[i] = new (g_modeListenerMem[i]) Listener(onPress, (void*)(uintptr_t)(CMD_SHUFFLE + i));
+        ((EnableFn)g_paf[PAF_BTN_ENABLE].fn)((paf::ui::ButtonBase*)b, true);
+        ((paf::ui::ButtonBase*)b)->ChangeButtonState(paf::ui::ButtonBase::ST_BTN_NORMAL);
+        ((AddListenerFn)g_paf[PAF_ADD_LISTENER].fn)(b, 0x10000008 /* CB_BTN_DECIDE */, g_modeListeners[i], true);
+        ownSound(b);
+        setInk(b);
+        g_modeButtons[i] = b;
+        g_modeIcons[i] = icon;
+        g_modeShown[i] = -1;
+    }
+    g_groups[4] = controls;
+    show(controls, g_panelShown);
+    if (!g_panelShown) touchesOff(controls, 0);
+    showModes();
+    const Now& n = g_now[g_nowIdx];
+    static bool told;
+    if (!told) logLine("shuffle and repeat: their buttons are there (shuffle %s, repeat %s)", modeWord(MODE_SHUFFLE, n.modes[MODE_SHUFFLE]),
+                       modeWord(MODE_REPEAT, n.modes[MODE_REPEAT]));
+    told = true;
+}
+
+// True when it is there, and this start screen's end will be seen.
+bool addPanel(paf::ui::Widget* page) {
+    if (!findPaf()) return false;
     findOpt();
     if (!g_impose) g_impose = ((PluginFindFn)g_paf[PAF_FIND].fn)("impose_plugin");
     paf::Plugin* const impose = g_impose;
     if (!impose) {
         logLine("panel: impose_plugin not found");
-        return;
+        return false;
     }
     paf::Plugin* power = ((PluginFindFn)g_paf[PAF_FIND].fn)("power_manage_plugin");
     if (!g_pool) {
@@ -2482,8 +2940,12 @@ void addPanel(paf::ui::Widget* page) {
         if (power) g_pool = *(paf::graph::SurfacePool* const*)((const char*)power + 0xD4);
     }
     if (power && !g_fillTex) g_fillTex = pluginTexture(power, kFillTex);
-    if (!g_rimTex) g_rimTex = pluginTexture(((PluginFindFn)g_paf[PAF_FIND].fn)("applauncher_plugin"), kRimTex);
+    if (power && !g_frameTex) g_frameTex = pluginTexture(power, kFrameTex);
+    g_groups[4] = g_clockGroup = NULL;
+    for (int i = 0; i < kModes; i++) g_modeButtons[i] = g_modeIcons[i] = NULL;
     placePanel(page);
+    g_baseLeft = g_panelLeft;
+    g_baseTop = g_panelTop;
     // Into the clock's group (full screen, centred like the page), so it
     // fades with the date and time on a peel. The glass and the song's time
     // first, so the panel draws over them and its buttons take the touches
@@ -2494,44 +2956,31 @@ void addPanel(paf::ui::Widget* page) {
     for (int i = 0; i < 3; i++) g_glass[i] = i == 0 || g_glass[i - 1] ? openPlate(impose, parent) : NULL;
     addTimeLine(impose, parent);
     paf::ui::Widget *heading, *controls;
-    if (!openRow(impose, parent, &heading, &controls)) return;
+    if (!openRow(impose, parent, &heading, &controls)) return false;
     auto part = [heading, controls](uint32_t id) {
         paf::ui::Widget* w = findChild(heading, id);
         return w ? w : findChild(controls, id);
     };
-    const float left = g_panelLeft - kGlassLeft, top = g_panelTop - kGlassTop,
-                right = g_panelLeft + kPanelWidth + kGlassRight, bottom = g_panelTop + kPanelHeight + kGlassBottom,
-                middle = (float)(int)((top + bottom) / 2);  // on a whole pixel
-    dressGlass(0, g_fillTex, left + kFillInset, top + kFillInset, right - kFillInset, middle, false, 0, 0, 0,
-               kGlassDark);
-    dressGlass(1, g_fillTex, left + kFillInset, middle, right - kFillInset, bottom - kFillInset, true, 0, 0, 0,
-               kGlassDark);
-    const float rim = kFillInset - kRimSpill;
-    dressGlass(2, g_rimTex, left + rim, top + rim, right - rim, bottom - rim, false, 1, 1, 1, 1);
-    static bool told;
-    if (!told || !g_fillTex || !g_rimTex)
-        logLine("glass: %s, %s", g_fillTex ? "dark" : "no dark", g_rimTex ? "glass rim" : "no edge");
-    told = true;
+    dressPanelGlass();
+    if (!g_fillTex || !g_frameTex)
+        logLine("glass: %s, %s", g_fillTex ? "dark" : "no dark", g_frameTex ? "notification frame" : "no edge");
 
     // Layout, in quick-menu units from the panel's top left: the cover 150
     // square at the top left (the row's note plane, centred at 75, 75);
     // title, artist and the song's time from x 170, the time's digits level
     // with the cover's bottom (y 74 / 110 / 146, the time from addTimeLine);
     // bar centre (249, 200);
-    // buttons at (112 / 249 / 387, 262). The bar, its two speakers, the
-    // buttons and their symbols are Sony's quick menu parts, used as they are
-    // and not re-centred here. As in Sony's Quick Menu, the buttons sit
-    // centred under the bar, not on the panel: impose_plugin's Music row puts
-    // its bar and its play button both at x 180, the previous and next
-    // buttons at 43 and 317 (137 apart), so the row spans the bar's track. And
+    // buttons at kButtonX, 262: with shuffle and repeat the row
+    // runs from the cover's and the small speaker's left edge to the big
+    // speaker's right one, the gaps between the five the same (addModes says
+    // which pixels). The bar, its two speakers, the buttons and their symbols
+    // are Sony's quick menu parts, used as they are and not re-centred here.
     // Sony's bar keeps its speakers 16 and 22 units from its track, so with the
-    // speakers filling the clock's box the track and the buttons sit 3 units
-    // (2 px) left of the panel's centre (249, not 252). Kept on purpose:
-    // tests/centring/baseline.json. Next at 387, not Sony's 249 + 137 = 386: on
-    // the Vita's whole pixels 386 leaves 23 px between previous and play but 22
-    // between play and next; 387 makes both 23 (previous 103-180, play 204-281,
-    // next 305-382, the bar's track 103-382), and its symbol 21 px from each
-    // side, as the previous one's. The cover square is Sony's too (the Music
+    // speakers filling the clock's box the track sits 3 units (2 px) left of the
+    // panel's centre (249, not 252), and play, in the row's middle, 1 px right of
+    // the track's. Both kept on purpose: tests/centring/baseline.json. Each part
+    // is placed by the pixels it lands on (a quad covers the pixels whose centres
+    // fall in it). The cover square is Sony's too (the Music
     // app's no-cover square when a song has no picture). Left-anchored
     // parts count from the group's left edge (-364); text takes its left edge
     // from the position; the title's and artist's vertical alignment shifts
@@ -2546,34 +2995,33 @@ void addPanel(paf::ui::Widget* page) {
         {kNoteIcon, 75, 75, true, 0},
         {kTitle, 170, 74, true, -20},   {kArtist, 170, 110, true, 20},
         {kNoMusic, 170, 74, true, -20}, {kBar, 249, 200, false, 0},
-        {kPrev, 112, 262, false, 0},    {kPrevIcon, 112, 262, false, 0},
-        {kPlay, 249, 262, false, 0},    {kPlayIcon, 249, 262, false, 0},
-        {kPauseIcon, 249, 262, false, 0},
-        {kNext, 387, 262, false, 0},    {kNextIcon, 387, 262, false, 0},
+        {kPrev, kButtonX[0], kButtonY, false, 0}, {kPrevIcon, kButtonX[0], kButtonY, false, 0},
+        {kPlay, kButtonX[1], kButtonY, false, 0}, {kPlayIcon, kButtonX[1], kButtonY, false, 0},
+        {kPauseIcon, kButtonX[1], kButtonY, false, 0},
+        {kNext, kButtonX[2], kButtonY, false, 0}, {kNextIcon, kButtonX[2], kButtonY, false, 0},
     };
     for (unsigned i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
         paf::ui::Widget* w = part(places[i].id);
         if (w) setPos(w, localX(places[i].nx) + (places[i].left ? 364 : 0), localY(places[i].ny) + places[i].shift);
     }
     paf::ui::Widget* w;
-    if ((w = part(kAppIcon))) setSize(w, 0, 0);  // a blank square in the quick menu's row
-    if ((w = part(kNoMusic))) setSize(w, 0, 0);  // the panel only shows with a song
-    if ((w = part(kHeading))) setScale(w, 0);    // no "Music" heading
-    // The theme's clock colour (see readTint).
-    g_dateText = findChild(page, kDateText);
-    readTint();
-    // The cover square: the note plane (applyCover gives it its colour),
-    // empty until its picture comes.
+    if ((w = part(kAppIcon))) scaleOrHide(w, 0);  // a blank square in the quick menu's row
+    if ((w = part(kNoMusic))) scaleOrHide(w, 0);  // the panel only shows with a song
+    if ((w = part(kHeading))) scaleOrHide(w, 0);  // no "Music" heading
+    // The cover square: the note plane, white (never recoloured), empty
+    // until its picture comes.
     g_cover = part(kNoteIcon);
     g_coverShows = 0;
+    g_uiCover.failed = g_jacketFailed = false;  // no room last time doesn't mean none now
     if (g_cover) {
-        setTint(g_cover);
+        setV4(PAF_SET_COLOR, 0x10001, g_cover, 1, 1, 1, 1);
         if (!g_noteTex) g_noteTex = holdTexture(g_cover);
-        setScale(g_cover, 0);
+        scaleOrHide(g_cover, 0);
     }
 
     g_titleLine = part(kTitle);
     g_artistLine = part(kArtist);
+    g_wordsSet[0] = g_wordsSet[1] = false;
     // To the panel's right edge; in the quick menu's own colours (title 85%,
     // artist 80% white, impose_plugin's styles).
     if (g_titleLine) setSize(g_titleLine, 334, 40);
@@ -2593,22 +3041,30 @@ void addPanel(paf::ui::Widget* page) {
         ((EnableFn)g_paf[PAF_BTN_ENABLE].fn)((paf::ui::ButtonBase*)b, true);
         ((paf::ui::ButtonBase*)b)->ChangeButtonState(paf::ui::ButtonBase::ST_BTN_NORMAL);
         ((AddListenerFn)g_paf[PAF_ADD_LISTENER].fn)(b, 0x10000008 /* CB_BTN_DECIDE */, g_listeners[i], true);
+        ownSound(b);
+        if (i == 1) continue;  // play isn't held
+        const int h = i / 2;
+        if (!g_holds[h]) g_holds[h] = new (g_holdMem[h]) Listener(onHold, (void*)(uintptr_t)(h ? CMD_FORWARD : CMD_REWIND));
+        ((RepeatFn)g_paf[PAF_REPEAT].fn)((paf::ui::ButtonBase*)b, 300, 5);  // Sony's own
+        const int kinds[3] = {0x10000005, 0x10000006, 0x40002};  // held, let go, its focus gone
+        for (int k = 0; k < 3; k++) ((AddListenerFn)g_paf[PAF_ADD_LISTENER].fn)(b, kinds[k], g_holds[h], false);
     }
     const uint32_t icons[4] = {kPrevIcon, kPlayIcon, kPauseIcon, kNextIcon};
     for (int i = 0; i < 4; i++) g_icons[i] = part(icons[i]);
     g_bar = (paf::ui::SlideBar*)part(kBar);
-    applyTint();
+    applyInk();
     g_barVtable = g_bar ? *(const uint32_t*)g_bar : 0;
     g_volShown = -1;
 
     // Hidden until the music thread says a song is loaded.
-    show(heading, false);
-    show(controls, false);
-    showGlass(false);
     g_groups[0] = heading;
     g_groups[1] = controls;
-    g_panelShown = false;
+    g_touchCount = 0;  // the last start screen's parts went with it
+    setPanelShown(false);
     g_shownSeq = -1;
+    g_clockGroup = parent;
+    g_modesTried = false;
+    if (modeIconsReady()) addModes();
 
     // This start screen is up until SceShell deletes the marker with its page.
     const int gen = g_screenGen + 1;
@@ -2616,12 +3072,12 @@ void addPanel(paf::ui::Widget* page) {
     const int rcMark = ((AddListenerFn)g_paf[PAF_ADD_LISTENER].fn)(page, 0x100006 /* CB_COMMAND */, m, false);
     g_screenGen = gen;
     g_screenAlive = rcMark >= 0;
-    int vol;
-    if (sceAVConfigGetSystemVol(&vol) >= 0) showVolume(vol);
+    showVolume(g_now[g_nowIdx].volume);
     if (rcMark < 0) logLine("start screen %d: marker 0x%08X", gen, (unsigned)rcMark);
     g_pollSoon = true;  // the music thread looks at once
     wake(g_wakeMusic);
     applyMusic();
+    return g_screenAlive;
 }
 
 // ── The start screen's setup function ──────────────────────────────────────
@@ -2678,17 +3134,40 @@ bool looksLikeWidget(uint32_t p) {
     return sz[0] >= 0 && sz[0] <= 4096 && sz[1] >= 0 && sz[1] <= 4096;
 }
 
+void tick(void*);
+bool g_tickAsked;
+
+// tick on SceShell's UI loop, once. PAF's list of such calls hangs itself on a
+// timer list that only PAF's Framework makes (libpaf 0xE02 and 0x4C940, on every
+// firmware), and SceShell's main makes that some time after ScePaf has loaded.
+// Sony's own start screen setup puts a call of its own on it (SceShell 0x23BB36),
+// so where that has run, on the same thread, it's there.
+void startTick() {
+    if (!findPaf() || __atomic_exchange_n(&g_tickAsked, true, __ATOMIC_ACQ_REL)) return;
+    ((RegisterFn)g_paf[PAF_REGISTER].fn)(tick, NULL);
+}
+
 uint32_t lockInitHook(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
     // TAI_CONTINUE written out: its macro casts to a no-argument function, which C++ rejects.
     typedef uint32_t (*Orig)(uint32_t, uint32_t, uint32_t, uint32_t);
     const _tai_hook_user* cur = (const _tai_hook_user*)g_lockInitRef;
     const _tai_hook_user* next = (const _tai_hook_user*)cur->next;
     const uint32_t ret = next ? ((Orig)next->func)(a, b, c, d) : ((Orig)cur->old)(a, b, c, d);
+    static bool before;  // one was set up whole since the Vita started
+    logHold(LOG_SETUP, before);
     // The object's third word is the start screen's page.
-    if (looksLikePointer(a) && looksLikeWidget(((const uint32_t*)a)[2]))
-        addPanel((paf::ui::Widget*)((const uint32_t*)a)[2]);
+    if (looksLikePointer(a) && looksLikeWidget(((const uint32_t*)a)[2])) {
+        settingsLoad();  // before anything that asks for one
+        notifyScreen(a, (paf::ui::Widget*)((const uint32_t*)a)[2]);
+        notifyOpen(addPanel((paf::ui::Widget*)((const uint32_t*)a)[2]));
+    }
     else
         logLine("start screen page not found");
+    peelStartScreen(a);  // the back button's peel, on Sony's own page turn
+    if (g_screenAlive) wallpaperScreen();
+    startTick();  // (when it comes before mainThread's own)
+    logHold(LOG_SETUP, false);  // (written once SceShell's UI loop comes round)
+    before = g_screenAlive;
     return ret;
 }
 
@@ -2712,7 +3191,16 @@ void hookStartScreen() {
     const uint16_t h0 = half(fn), h1 = half(fn + 2), b0 = half(fn + 0x13E), b1 = half(fn + 0x140);
     const bool push = (h0 & 0xFF00) == 0xB500 || (h0 == 0xE92D && (h1 & 0x4000));
     const bool call = (b0 & 0xF800) == 0xF000 && (b1 & 0xC000) == 0xC000;
-    if (!push || !call) {
+    // Or another plugin's hook is there first (Fruitpeel's): taiHEN's jump, ldr.w pc, [pc]
+    // after a nop on an odd half word. taiHEN chains ours to it. Not a second copy
+    // of this one's, nor Start Screen Music's: there would be two panels.
+    const uint8_t* const jump = fn + ((uint32_t)fn & 2);
+    const bool hooked = half(jump) == 0xF8DF && half(jump + 2) == 0xF000 && (jump == fn || h0 == 0xBF00);
+    const bool twice = hooked && (otherModule("StartScreenPlus") || otherModule("StartScreenMusic"));
+    if (hooked)
+        logLine("SceShell 0x%08X: another plugin's hook is on the start screen setup%s", (unsigned)ti.module_nid,
+                twice ? ": this plugin's other copy" : ", ours goes with it");
+    if ((!push && !hooked) || twice || !call) {
         logLine("SceShell 0x%08X: start screen setup not where expected, not hooked", (unsigned)ti.module_nid);
         return;
     }
@@ -2726,6 +3214,8 @@ void hookStartScreen() {
     args.source = (const void*)lockInitHook;
     const SceUID uid = taiHookFunctionOffsetForUser(&g_lockInitRef, &args);
     logLine("SceShell 0x%08X: start screen hooked (0x%08X)", (unsigned)ti.module_nid, (unsigned)uid);
+    if (uid >= 0)
+        notifyInit(ti.module_nid, ti.modid, (const uint8_t*)mi.segments[0].vaddr, mi.segments[0].memsz);
 }
 
 // ── Threads ─────────────────────────────────────────────────────────────────
@@ -2738,6 +3228,7 @@ volatile SceInt64 g_lastTick;  // when it last ran
 
 void tick(void*) {
     const SceInt64 t = sceKernelGetProcessTimeWide();
+    logHold(LOG_TICK, true);
     // Back from the screen being off (or the Vita asleep): the music thread
     // looks at once, and quickly for a moment, so the panel shows what the
     // player has now, not what it had before.
@@ -2755,24 +3246,38 @@ void tick(void*) {
             g_asleepAt = t;
         }
         if (since && t - since > 1000000 && g_panelShown) {
-            for (int i = 0; i < 4; i++)
-                if (g_groups[i]) show(g_groups[i], false);
-            showGlass(false);
-            g_panelShown = false;
+            setPanelShown(false);
             g_shownSeq = g_nowSeq;
         }
     }
     g_tickRan = true;
     g_lastTick = t;
+    struct End {  // the lines that waited, written once the tick is over
+        ~End() {
+            logHold(LOG_TICK, false);
+            if (!g_holdLog && g_heldLen && handOverLog()) wake(g_wakeMusic);
+        }
+    } end;
+    peelTick();
+    // (The first start screen after a restart comes before their pictures are read.)
+    if (g_screenAlive && g_clockGroup && !g_modesTried && !peelMoving() && modeIconsReady()) addModes();
     driveBar();
+    clickTick(g_screenAlive);
     applyMusic();
+    if (g_screenAlive && g_panelShown) showModes();
+    fadePanel();
     releaseHold();
+    endScan();
     takeCover();
     applyCover();
+    notifyTick(g_screenAlive, g_panelShown);
+    homePictureTick();
+    wallpaperTick();
     if (!g_screenAlive || t < g_nextSlow) return;
     g_nextSlow = t + 100000;
-    int vol;  // the knob follows the volume buttons
-    if (g_panelShown && !g_dragging && sceAVConfigGetSystemVol(&vol) >= 0) showVolume(vol);
+    // The knob follows the music's volume, set in the quick menu too.
+    if (g_panelShown && !g_dragging && t - g_volSetAt > 1000000 && __atomic_load_n(&g_volWanted, __ATOMIC_ACQUIRE) < 0)
+        showVolume(g_now[g_nowIdx].volume);
 }
 
 // ── The Music LiveArea ──────────────────────────────────────────────────────
@@ -2817,6 +3322,8 @@ void noteLiveArea(int i, uint32_t a0) {
 #define LIVEAREA_HOOK(i)                                                                                         \
     uint32_t liveAreaHook##i(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5) {     \
         typedef uint32_t (*F)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);                       \
+        /* SceShell can come here before taiHEN has given the ref (its other threads run by now) */              \
+        while (!__atomic_load_n(&g_laHooks[i].ref, __ATOMIC_ACQUIRE)) sceKernelDelayThread(100);                 \
         noteLiveArea(i, a0);                                                                                     \
         const _tai_hook_user* cur = (const _tai_hook_user*)g_laHooks[i].ref;                                     \
         const _tai_hook_user* next = (const _tai_hook_user*)cur->next;                                           \
@@ -2850,12 +3357,21 @@ int mainThread(SceSize, void*) {
         sceKernelDelayThread(500 * 1000);
     }
     // Then 5 s for SceShell to finish starting: registering on its UI loop as
-    // soon as ScePaf appears stopped the Vita at boot in testing; with the
-    // wait it booted every time.
+    // soon as ScePaf appears stopped the Vita at boot in testing (startTick says
+    // what isn't there yet); with the wait it booted every time. A start screen
+    // that comes sooner doesn't wait for it.
     sceKernelDelayThread(5 * 1000 * 1000);
+    // The first copy does everything; two would both write the covers and the
+    // update. This one only puts config.txt right, after the first one's turn.
+    if (g_second) {
+        sceKernelDelayThread(30 * 1000 * 1000);
+        startMigration();
+        return 0;
+    }
     if (!findPaf()) return 0;
     watchLiveAreas();
-    ((RegisterFn)g_paf[PAF_REGISTER].fn)(tick, NULL);
+    wallpaperWatchPasscode();
+    startTick();
     const char* const mods[2] = {"SceShellSvc", "SceShellUtil"};
     for (int i = 0; i < 2 && !g_svc; i++) {
         uintptr_t fn = 0;
@@ -2866,24 +3382,28 @@ int mainThread(SceSize, void*) {
     // a test build that called it at once never got an answer at boot.
     while (!g_tickRan) sceKernelDelayThread(500 * 1000);
     sceKernelDelayThread(5 * 1000 * 1000);
-    g_wakeMusic = sceKernelCreateSema("StartScreenMusicWake", 0, 0, 1, NULL);
-    g_wakeCover = sceKernelCreateSema("StartScreenMusicCoverWake", 0, 0, 1, NULL);
+    startMigration();  // Start Screen Music's names to Start Screen Plus's, on a thread of its own
+    g_wakeMusic = sceKernelCreateSema("StartScreenPlusWake", 0, 0, 1, NULL);
+    g_wakeCover = sceKernelCreateSema("StartScreenPlusCoverWake", 0, 0, 1, NULL);
     // The covers at the lowest priority: their reading never takes time from
     // anything on screen.
-    SceUID cover = sceKernelCreateThread("StartScreenMusicCover", coverThread, 191, 0x4000, 0, 0, NULL);
+    SceUID cover = sceKernelCreateThread("StartScreenPlusCover", coverThread, 191, 0x4000, 0, 0, NULL);
     if (cover < 0) {  // a priority SceShell won't take: its default
         logLine("cover thread at 191: 0x%08X", (unsigned)cover);
-        cover = sceKernelCreateThread("StartScreenMusicCover", coverThread, 0x10000100, 0x4000, 0, 0, NULL);
+        cover = sceKernelCreateThread("StartScreenPlusCover", coverThread, 0x10000100, 0x4000, 0, 0, NULL);
         g_coverPriority = 0x10000100;
     }
     if (cover >= 0) sceKernelStartThread(cover, 0, NULL);
     startUpdateCheck();  // waits two minutes on its own thread, then ends
+    startMusicImport();  // songs downloaded in YouTube Music homebrew, into the Music app
     // Every 250 ms while the start screen is drawn (its UI loop ran in the
     // last half second; with the screen off it may not), at once after a
     // press or a new start screen, and every 2 s otherwise (to have the next
     // song's cover ready). Asleep in between.
     SceInt64 next = 0;
     for (;;) {
+        sendCommands();
+        writeHeldLog();
         SceInt64 now = sceKernelGetProcessTimeWide();
         if (g_svc && (now >= next || g_pollSoon)) {
             g_pollSoon = false;
@@ -2900,22 +3420,58 @@ int mainThread(SceSize, void*) {
     return 0;
 }
 
+// The button of a command's, on this start screen.
+paf::ui::Widget* buttonOf(uint32_t cmd) {
+    for (int i = 0; i < 3 + kModes; i++)
+        if (g_screenAlive && kTapCommands[i] == cmd) return i < 3 ? g_buttons[i] : g_modeButtons[i - 3];
+    return NULL;
+}
+
 }  // namespace
 
+paf::ui::Widget* musicButton() { return g_screenAlive ? g_buttons[1] : NULL; }
+
+// The music panel moved by the layout (notify_panel.cpp): its groups placed
+// and scaled so their parts, laid out at g_baseLeft / g_baseTop and
+// kPanelScale, land at (left, top) at width / 504; its glass dressed again.
+void placeMusicPanel(float contentLeft, float contentTop) {
+    const float left = contentLeft + kSpareX, top = contentTop + kSpareY;
+    if (left == g_panelLeft && top == g_panelTop) return;
+    g_panelLeft = left;
+    g_panelTop = top;
+    if (!g_screenAlive) return;
+    for (int i = 0; i < kGroups; i++)
+        if (g_groups[i]) setPos(g_groups[i], left - g_baseLeft, g_baseTop - top);
+    dressPanelGlass();
+}
+
 extern "C" int module_start(SceSize, const void*) {
-    sceIoRemove(LOG_PREV);
-    sceIoRename(LOG_PATH, LOG_PREV);
-    const SceUID fd = sceIoOpen(LOG_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
-    if (fd >= 0) {
-        sceIoClose(fd);
-        g_logOk = true;
+    g_logOk = true;  // the Settings app writes to the start screen's log
+    if (settingsPageStart()) return SCE_KERNEL_START_SUCCESS;  // not SceShell
+    g_second = otherModule("StartScreenPlus");
+    if (g_second) {
+        logLine("Start Screen Plus %s: loaded already, this copy stands down", SSM_VERSION);
+    } else {
+        g_logOk = false;
+        sceIoRemove(LOG_PREV);
+        sceIoRename(LOG_PATH, LOG_PREV);
+        const SceUID fd = sceIoOpen(LOG_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+        if (fd >= 0) {
+            sceIoClose(fd);
+            g_logOk = true;
+        }
+        logLine("Start Screen Plus %s", SSM_VERSION);
+        hookStartScreen();
     }
-    logLine("Start Screen Music %s", SSM_VERSION);
-    hookStartScreen();
-    const SceUID th = sceKernelCreateThread("StartScreenMusic", mainThread, 0x10000100, 0x4000, 0, 0, NULL);
+    const SceUID th = sceKernelCreateThread("StartScreenPlus", mainThread, 0x10000100, 0x4000, 0, 0, NULL);
     if (th >= 0) sceKernelStartThread(th, 0, NULL);
     return SCE_KERNEL_START_SUCCESS;
 }
 
-// Never unloaded (SceShell plugins stay until reboot); add cleanup if that changes.
-extern "C" int module_stop(SceSize, const void*) { return SCE_KERNEL_STOP_SUCCESS; }
+// Never unloaded in practice (SceShell plugins stay until reboot); if it is,
+// the notification patch and hooks are given back.
+extern "C" int module_stop(SceSize, const void*) {
+    settingsPageStop();
+    notifyStop();
+    return SCE_KERNEL_STOP_SUCCESS;
+}

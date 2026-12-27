@@ -1,0 +1,1191 @@
+[
+ {
+  "what": "Sony's export of a song (sceMusicExportFromFile): its arguments, its 128 empty bytes, its answers",
+  "same": "SceMusicExport"
+ },
+ {
+  "what": "Sony's media service, which copies the song to ux0:music and writes the Music app's database",
+  "same": "SceAvMediaService"
+ },
+ {
+  "what": "what that service reads a song's tags with",
+  "same": "SceMetaGen"
+ },
+ {
+  "what": "what it reads an M4A file with",
+  "same": "SceAACPromoter"
+ },
+ {
+  "what": "start screen: its page",
+  "file": "src/main.cpp",
+  "code": "\\(\\(const uint32_t\\*\\)a\\)\\[(0x[0-9A-Fa-f]+|\\d+)\\]",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23B974",
+  "to": "0x23C1D8",
+  "times": 4
+ },
+ {
+  "what": "start screen: the notification group",
+  "file": "src/notify_panel.cpp",
+  "code": "group = \\(\\(const uint32_t\\*\\)lockObj\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23C1D4",
+  "to": "0x23C1D8"
+ },
+ {
+  "what": "start screen: the page turn",
+  "file": "src/peel.cpp",
+  "code": "kPageTurnAt = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23B9CC",
+  "to": "0x23C1D8",
+  "bytes": "C8F82470"
+ },
+ {
+  "what": "the lock: the screen is off",
+  "file": "src/peel.cpp",
+  "code": "\\(\\(uint32_t\\)l \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x2359A6",
+  "at": "0x2359E4"
+ },
+ {
+  "what": "ime_plugin's key: its code",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "code = \\*\\(const uint32_t\\*\\)\\(\\(uint32_t\\)key \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceImePlugin",
+  "from": "0x6DB8",
+  "at": "0x6ECA"
+ },
+ {
+  "what": "ime_plugin's key: its picture",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "picture = \\*\\(const uint32_t\\*\\)\\(\\(uint32_t\\)key \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceImePlugin",
+  "from": "0x6DB8",
+  "at": "0x6ED0"
+ },
+ {
+  "what": "PlaneObj: SetSize's slot (a key's glow)",
+  "same": "ScePaf",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "\\*\\)plane\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "slot": [
+   "0x2E37C0",
+   "0x833EE"
+  ]
+ },
+ {
+  "what": "ime_plugin's key: its glow is added",
+  "module": "SceImePlugin",
+  "from": "0x7B12",
+  "at": "0x7B42",
+  "to": "0x7B54",
+  "value": "2"
+ },
+ {
+  "what": "ime_plugin's key: a press sets its glow's size",
+  "module": "SceImePlugin",
+  "from": "0x8B34",
+  "at": "0x8BA2",
+  "to": "0x8BBE",
+  "value": "0x2C"
+ },
+ {
+  "what": "ime_plugin's key: then its glow",
+  "module": "SceImePlugin",
+  "from": "0x8B34",
+  "at": "0x8BA8",
+  "to": "0x8BBE",
+  "value": "0x20"
+ },
+ {
+  "what": "start screen: the page turn's store, as checked",
+  "file": "src/peel.cpp",
+  "code": "kStoreBytes\\[4\\] = \\{0xC8, 0xF8, 0x24, 0x70\\}",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23B9CC",
+  "to": "0x23C1D8",
+  "bytes": "C8F82470"
+ },
+ {
+  "what": "start screen: the theme",
+  "file": "src/notify_panel.cpp",
+  "code": "theme = looksLikePointer\\(lockObj\\) \\? \\(\\(const uint32_t\\*\\)lockObj\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23CF6C",
+  "to": "0x23CFC4"
+ },
+ {
+  "what": "start screen: its events",
+  "file": "src/notify_panel.cpp",
+  "code": "data = \\(\\(const uint32_t\\*\\)g_obj\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x23F6CA",
+  "at": "0x23F8D2"
+ },
+ {
+  "what": "start screen: how many events",
+  "file": "src/notify_panel.cpp",
+  "code": "count = \\(\\(const uint32_t\\*\\)g_obj\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x23F6CA",
+  "at": "0x23F8D8"
+ },
+ {
+  "what": "start screen: an event's place in the vector",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(const uint32_t\\*\\)data\\)\\[row \\* (0x[0-9A-Fa-f]+|\\d+)\\]",
+  "module": "SceShell",
+  "from": "0x23F6CA",
+  "at": "0x23F914",
+  "times": 4
+ },
+ {
+  "what": "theme: the clock's place",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(const int\\*\\)\\(theme \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23CFAE",
+  "to": "0x23CFC4"
+ },
+ {
+  "what": "theme: the notifications' background",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(const uint8_t\\*\\)\\(theme \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x429B20",
+  "at": "0x429CC6",
+  "to": "0x429F18"
+ },
+ {
+  "what": "theme: the notifications' border (0x340 + 4)",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23CF70",
+  "to": "0x23CFC4",
+  "value": "0x344"
+ },
+ {
+  "what": "theme: the notifications' border, on a row",
+  "module": "SceShell",
+  "from": "0x429B20",
+  "at": "0x429D64",
+  "to": "0x429F18",
+  "value": "0x344"
+ },
+ {
+  "what": "theme: the notifications' text (0x340 + 8)",
+  "module": "SceShell",
+  "from": "0x429B20",
+  "at": "0x429F0E",
+  "to": "0x429F18",
+  "value": "0x348"
+ },
+ {
+  "what": "event: its action",
+  "file": "src/notify_panel.cpp",
+  "code": "action = \\(\\(const uint32_t\\*\\)ev\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x175238",
+  "at": "0x17523C",
+  "add": "0x8"
+ },
+ {
+  "what": "event: exec_mode",
+  "file": "src/notify_panel.cpp",
+  "code": "g_tapMode = \\(\\(const uint32_t\\*\\)ev\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x175238",
+  "at": "0x175270",
+  "add": "0x8"
+ },
+ {
+  "what": "event: exec_title_id",
+  "file": "src/notify_panel.cpp",
+  "code": "title = lsdbString\\(ev \\+ (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceShell",
+  "from": "0x175238",
+  "at": "0x175274",
+  "add": "0x8"
+ },
+ {
+  "what": "event: exec_title_id's length",
+  "module": "SceShell",
+  "from": "0x175238",
+  "at": "0x175268",
+  "value": "0xD0",
+  "add": "0x8"
+ },
+ {
+  "what": "event: exec_argument",
+  "file": "src/notify_panel.cpp",
+  "code": "arg = lsdbString\\(ev \\+ (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceShell",
+  "from": "0x175238",
+  "at": "0x1752E6",
+  "add": "0x8"
+ },
+ {
+  "what": "event: exec_argument's length",
+  "module": "SceShell",
+  "from": "0x175238",
+  "at": "0x1752CE",
+  "value": "0xDC",
+  "add": "0x8"
+ },
+ {
+  "what": "layout object: whether the list moved",
+  "file": "src/notify_panel.cpp",
+  "code": "cb \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x23FAA2",
+  "at": "0x23FAC4"
+ },
+ {
+  "what": "row factory: the list asking",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(const uint32_t\\*\\)param\\)\\[(0x[0-9A-Fa-f]+|\\d+)\\]",
+  "module": "SceShell",
+  "from": "0x429B20",
+  "at": "0x429E08",
+  "to": "0x429F18",
+  "times": 4
+ },
+ {
+  "what": "UpdateList: how it starts",
+  "file": "src/notify_panel.cpp",
+  "code": "kPush\\[4\\] = \\{0x2D, 0xE9, 0xF0, 0x4F\\}",
+  "module": "SceShell",
+  "from": "0x23F6CA",
+  "at": "0x23F6CA",
+  "bytes": "2DE9F04F"
+ },
+ {
+  "what": "frame sizing: how it starts",
+  "file": "src/notify_panel.cpp",
+  "code": "kPush\\[4\\] = \\{0x2D, 0xE9, 0xF0, 0x4F\\}",
+  "module": "SceShell",
+  "from": "0x23FAA2",
+  "at": "0x23FAA2",
+  "bytes": "2DE9F04F"
+ },
+ {
+  "what": "row factory: how it starts",
+  "file": "src/notify_panel.cpp",
+  "code": "kPush\\[4\\] = \\{0x2D, 0xE9, 0xF0, 0x4F\\}",
+  "module": "SceShell",
+  "from": "0x429B20",
+  "at": "0x429B20",
+  "bytes": "2DE9F04F"
+ },
+ {
+  "what": "lock screen: nothing locked when 0",
+  "file": "src/notify_panel.cpp",
+  "code": "g_lockHolder\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x2356C2",
+  "at": "0x2356D2"
+ },
+ {
+  "what": "lock screen: the code its address is read from",
+  "file": "src/notify_panel.cpp",
+  "code": "next\\[6\\] = \\{0x1D, 0x68, 0x17, 0x1C, 0x2A, 0x69\\}",
+  "module": "SceShell",
+  "from": "0x2356C2",
+  "at": "0x2356CE",
+  "bytes": "1D68171C2A69"
+ },
+ {
+  "what": "power_manage: UnlockAndLaunch's slot, as Sony calls it",
+  "file": "src/notify_panel.cpp",
+  "code": "tbl\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x151580",
+  "at": "0x1515B2",
+  "to": "0x1515CE",
+  "name": [
+   "0x15158E",
+   "power_manage_plugin"
+  ]
+ },
+ {
+  "what": "power_manage: UnlockAndLaunch in that slot",
+  "module": "SceShell",
+  "from": "0x234974",
+  "at": "0x234D2C",
+  "to": "0x234D9A",
+  "value": "0x44",
+  "holds": [
+   "0x234D22",
+   "2DE9F041"
+  ]
+ },
+ {
+  "what": "livearea: the slot a tap calls",
+  "file": "src/notify_panel.cpp",
+  "code": "\"livearea_plugin\", (0x[0-9A-Fa-f]+|\\d+), 0x70\\)",
+  "module": "SceShell",
+  "from": "0x175238",
+  "at": "0x1752D8",
+  "name": [
+   "0x1752BA",
+   "livearea_plugin"
+  ]
+ },
+ {
+  "what": "livearea: the function in that slot",
+  "module": "SceShell",
+  "from": "0x19A3A8",
+  "at": "0x19A7DC",
+  "to": "0x19A7E0",
+  "value": "0x2C",
+  "holds": [
+   "0x19A7D2",
+   "70B5"
+  ]
+ },
+ {
+  "what": "applauncher: the slot a tap calls",
+  "file": "src/notify_panel.cpp",
+  "code": "\"applauncher_plugin\", (0x[0-9A-Fa-f]+|\\d+), 0x10\\)",
+  "module": "SceShell",
+  "from": "0x175238",
+  "at": "0x1752A2",
+  "name": [
+   "0x175290",
+   "applauncher_plugin"
+  ]
+ },
+ {
+  "what": "applauncher: the function in that slot",
+  "module": "SceShell",
+  "from": "0xA8C02",
+  "at": "0xA93B0",
+  "to": "0xA93B4",
+  "value": "0x10",
+  "holds": [
+   "0xA93A6",
+   "10B5"
+  ]
+ },
+ {
+  "what": "Sony's error box: its error's number",
+  "file": "src/own_picture.cpp",
+  "code": "offsetof\\(ErrorBox, error\\) == (0x[0-9A-Fa-f]+)",
+  "module": "SceCommonGuiDialog",
+  "from": "0x1B08",
+  "at": "0x1B3A"
+ },
+ {
+  "what": "Sony's error box: the app it's for",
+  "file": "src/own_picture.cpp",
+  "code": "offsetof\\(ErrorBox, app\\) == (0x[0-9A-Fa-f]+)",
+  "module": "SceCommonGuiDialog",
+  "from": "0x1B08",
+  "at": "0x1B78"
+ },
+ {
+  "what": "Sony's error box: a setting of it",
+  "file": "src/own_picture.cpp",
+  "code": "offsetof\\(ErrorBox, unknown2\\) == (0x[0-9A-Fa-f]+)",
+  "module": "SceCommonGuiDialog",
+  "from": "0x1B08",
+  "at": "0x1B7C"
+ },
+ {
+  "what": "Sony's error box: whether the number is shown",
+  "file": "src/own_picture.cpp",
+  "code": "offsetof\\(ErrorBox, code\\) == (0x[0-9A-Fa-f]+)",
+  "module": "SceCommonGuiDialog",
+  "from": "0x1B08",
+  "at": "0x1B84"
+ },
+ {
+  "what": "Sony's error box: its message",
+  "file": "src/own_picture.cpp",
+  "code": "offsetof\\(ErrorBox, message\\) == (0x[0-9A-Fa-f]+)",
+  "module": "SceCommonGuiDialog",
+  "from": "0x1B08",
+  "at": "0x1B9A"
+ },
+ {
+  "what": "Sony's error box: its second message",
+  "file": "src/own_picture.cpp",
+  "code": "offsetof\\(ErrorBox, more\\) == (0x[0-9A-Fa-f]+)",
+  "module": "SceCommonGuiDialog",
+  "from": "0x1B08",
+  "at": "0x1BBE"
+ },
+ {
+  "what": "Sony's error box: its button",
+  "file": "src/own_picture.cpp",
+  "code": "offsetof\\(ErrorBox, ok\\) == (0x[0-9A-Fa-f]+)",
+  "module": "SceCommonGuiDialog",
+  "from": "0x1B08",
+  "at": "0x1BE8"
+ },
+ {
+  "what": "Sony's error box: its listener",
+  "file": "src/own_picture.cpp",
+  "code": "offsetof\\(ErrorBox, listener\\) == (0x[0-9A-Fa-f]+)",
+  "module": "SceCommonGuiDialog",
+  "from": "0x1B08",
+  "at": "0x1C0A"
+ },
+ {
+  "what": "PAF's objects and virtual tables (paf.h's too)",
+  "same": "ScePaf"
+ },
+ {
+  "what": "widget: its place",
+  "module": "ScePaf",
+  "from": "0x14F4D8",
+  "at": "0x14F53A",
+  "to": "0x14F630",
+  "value": "0x28"
+ },
+ {
+  "what": "widget: its scale",
+  "module": "ScePaf",
+  "from": "0x153374",
+  "at": "0x15341A",
+  "value": "0x38"
+ },
+ {
+  "what": "widget: its size (notify_panel)",
+  "file": "src/notify_panel.cpp",
+  "code": "sz = \\(const float\\*\\)\\(p \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x14EB60",
+  "at": "0x14EBFE"
+ },
+ {
+  "what": "widget: its size (main)",
+  "file": "src/main.cpp",
+  "code": "sz = \\(const float\\*\\)\\(p \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x14EB60",
+  "at": "0x14EBFE"
+ },
+ {
+  "what": "widget: its children",
+  "module": "ScePaf",
+  "from": "0x14F4D8",
+  "at": "0x14F62C",
+  "to": "0x14F630",
+  "value": "0x170"
+ },
+ {
+  "what": "widget: how many children",
+  "module": "ScePaf",
+  "from": "0x14F4D8",
+  "at": "0x14F61C",
+  "to": "0x14F630",
+  "value": "0x174"
+ },
+ {
+  "what": "handler: its events (notify_panel)",
+  "file": "src/notify_panel.cpp",
+  "code": "g_list \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23C3FA",
+  "to": "0x23C41A"
+ },
+ {
+  "what": "handler: its events (main)",
+  "file": "src/main.cpp",
+  "code": "\\(uint32_t\\)w \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23C3FA",
+  "to": "0x23C41A"
+ },
+ {
+  "what": "listener: its flags",
+  "module": "ScePaf",
+  "from": "0x144020",
+  "at": "0x144070",
+  "value": "0x4"
+ },
+ {
+  "what": "scroll view: the bar",
+  "file": "src/notify_panel.cpp",
+  "code": "bar = \\*\\(const uint32_t\\*\\)\\(l \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x115C0A",
+  "at": "0x115C60"
+ },
+ {
+  "what": "widget: how it is cut at its edges (PAF starting to draw it)",
+  "file": "src/notify_panel.cpp",
+  "code": "how = \\*\\(uint32_t\\*\\)\\(l \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0xE47C0",
+  "at": "0xE47EC",
+  "to": "0xE4936"
+ },
+ {
+  "what": "widget: how it is cut at its edges (PAF done with it: 1 is to the pixel)",
+  "module": "ScePaf",
+  "from": "0xE4B2A",
+  "at": "0xE4B44",
+  "to": "0xE4BC6",
+  "value": "0x190"
+ },
+ {
+  "what": "widget: how it is cut at its edges, set to 1 as SceShell sets it",
+  "module": "SceShell",
+  "from": "0x346AEC",
+  "at": "0x346AF2",
+  "to": "0x346AFE",
+  "value": "0x190"
+ },
+ {
+  "what": "scroll view: its layout object",
+  "module": "ScePaf",
+  "from": "0x115C0A",
+  "at": "0x115E24",
+  "to": "0x115E3A",
+  "value": "0x214"
+ },
+ {
+  "what": "widget: shown (bit 7)",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(bar \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23BCF0",
+  "to": "0x23BD04"
+ },
+ {
+  "what": "plane: what it draws with",
+  "module": "ScePaf",
+  "from": "0x103468",
+  "at": "0x10346C",
+  "value": "0x27C"
+ },
+ {
+  "what": "slider: its value",
+  "module": "ScePaf",
+  "from": "0x127276",
+  "at": "0x1272B0",
+  "value": "0x2C4"
+ },
+ {
+  "what": "slider: its steps",
+  "module": "ScePaf",
+  "from": "0x127276",
+  "at": "0x12727E",
+  "value": "0x290"
+ },
+ {
+  "what": "slider: its step now",
+  "module": "ScePaf",
+  "from": "0x127276",
+  "at": "0x127278",
+  "value": "0x294"
+ },
+ {
+  "what": "plugin: its texture pool",
+  "file": "src/main.cpp",
+  "code": "power \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x5BE7E",
+  "at": "0x5BE80"
+ },
+ {
+  "what": "surface: its width",
+  "module": "ScePaf",
+  "from": "0x113132",
+  "at": "0x1131D2",
+  "value": "0x1C"
+ },
+ {
+  "what": "a text's object: its own height, as PAF's update sets it",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(uint32_t\\)words \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x86060",
+  "at": "0x86090",
+  "to": "0x860C6"
+ },
+ {
+  "what": "DrawObj: its place",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(uint32_t\\)obj \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x1EFB20",
+  "at": "0x1EFB2C",
+  "to": "0x1EFB4C"
+ },
+ {
+  "what": "DrawObj: its size",
+  "module": "ScePaf",
+  "from": "0x1F1AA0",
+  "at": "0x1F1AB6",
+  "to": "0x1F1AD0",
+  "value": "0x18"
+ },
+ {
+  "what": "a page's owner: asked whether a row shows",
+  "file": "src/settings_page.cpp",
+  "code": "kVisible = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceSystemSettingsCore",
+  "from": "0xA7FE",
+  "at": "0xAE60"
+ },
+ {
+  "what": "a page's owner: told a switch was set",
+  "file": "src/settings_page.cpp",
+  "code": "kChanged = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceSystemSettingsCore",
+  "from": "0xFA7C",
+  "at": "0x1024C"
+ },
+ {
+  "what": "widget: how far it is faded",
+  "module": "ScePaf",
+  "from": "0x152F40",
+  "at": "0x152F88",
+  "value": "0x1A4"
+ },
+ {
+  "what": "widget: which of its sounds play",
+  "file": "src/notify_panel.cpp",
+  "code": "kSounds = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "ScePaf",
+  "from": "0x15FCC0",
+  "at": "0x15FCD4"
+ },
+ {
+  "what": "sound output: how many started",
+  "file": "src/notify_panel.cpp",
+  "code": "kOutStarted = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "ScePaf",
+  "from": "0x31E",
+  "at": "0x3B0",
+  "to": "0x406"
+ },
+ {
+  "what": "surface: its object's size",
+  "file": "src/wallpaper.cpp",
+  "code": "kSurfaceSize = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceShell",
+  "from": "0x244C70",
+  "at": "0x244C88"
+ },
+ {
+  "what": "shuffle and repeat: their surfaces' size",
+  "file": "src/mode_icons.cpp",
+  "code": "kSurfaceSize = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceShell",
+  "from": "0x244C70",
+  "at": "0x244C88"
+ },
+ {
+  "what": "palette: its object's size",
+  "file": "src/wallpaper.cpp",
+  "code": "kClutSize = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "ScePaf",
+  "from": "0x98A14",
+  "at": "0x98B04",
+  "to": "0x98B24"
+ },
+ {
+  "what": "shuffle and repeat: their palettes' size",
+  "file": "src/mode_icons.cpp",
+  "code": "kClutSize = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "ScePaf",
+  "from": "0x98A14",
+  "at": "0x98B04",
+  "to": "0x98B24"
+ },
+ {
+  "what": "widget: IsInherit's slot (passcode)",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "vt\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23BDDC",
+  "to": "0x23BDE4"
+ },
+ {
+  "what": "widget: GetTypeName's slot (peel)",
+  "same": "ScePaf",
+  "file": "src/peel.cpp",
+  "code": "\\(const uint32_t\\*\\)vt\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "slot": [
+   "0x2F3784",
+   "0x100E62"
+  ]
+ },
+ {
+  "what": "widget: GetDrawObj's slot",
+  "file": "src/notify_panel.cpp",
+  "code": "\\)drawer\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x17CD1E",
+  "at": "0x17CD3E",
+  "to": "0x17CF14"
+ },
+ {
+  "what": "widget: SetString's slot",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23BC64",
+  "to": "0x23BC70",
+  "value": "0x11C"
+ },
+ {
+  "what": "DrawObj: IsInherit's slot",
+  "same": "ScePaf",
+  "file": "src/notify_panel.cpp",
+  "code": "\\)obj\\)\\[(0x[0-9A-Fa-f]+|\\d+)\\]\\(obj, type\\)",
+  "slot": [
+   "0x2E385C",
+   "0x85F14"
+  ],
+  "times": 4
+ },
+ {
+  "what": "DrawObj: SetPos's slot, as Sony calls it",
+  "file": "src/notify_panel.cpp",
+  "code": "float y\\) \\{ objV4\\(obj, (0x[0-9A-Fa-f]+|\\d+),",
+  "module": "SceShell",
+  "from": "0x17CD1E",
+  "at": "0x17CF10",
+  "to": "0x17CF14"
+ },
+ {
+  "what": "DrawObj: SetPos's slot",
+  "same": "ScePaf",
+  "file": "src/notify_panel.cpp",
+  "code": "float y\\) \\{ objV4\\(obj, (0x[0-9A-Fa-f]+|\\d+),",
+  "slot": [
+   "0x2E385C",
+   "0x1EFB20"
+  ]
+ },
+ {
+  "what": "DrawObj: SetColor's slot",
+  "same": "ScePaf",
+  "file": "src/notify_panel.cpp",
+  "code": "objV4\\(obj, (0x[0-9A-Fa-f]+|\\d+), 1, 1, 1,",
+  "slot": [
+   "0x2E385C",
+   "0x1EFB4C"
+  ]
+ },
+ {
+  "what": "music service: the call's slot",
+  "file": "src/main.cpp",
+  "code": "obj\\)\\[(0x[0-9A-Fa-f]+|\\d+)\\]\\(obj, method",
+  "module": "SceMusicBrowser",
+  "from": "0x8C302",
+  "at": "0x8C328",
+  "times": 4
+ },
+ {
+  "what": "music status: its size",
+  "file": "src/main.cpp",
+  "code": "uint32_t st\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceMusicBrowser",
+  "from": "0x8C302",
+  "at": "0x8C31E"
+ },
+ {
+  "what": "music status: playing or paused",
+  "file": "src/main.cpp",
+  "code": "\\(int\\)st\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceMusicBrowser",
+  "from": "0x4BB12",
+  "at": "0x4BB26"
+ },
+ {
+  "what": "music status: how far in",
+  "file": "src/main.cpp",
+  "code": "\\bst\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\] (?:/ 1000\\)|< 1000)",
+  "module": "SceMusicBrowser",
+  "from": "0x4BB12",
+  "at": "0x4BB32"
+ },
+ {
+  "what": "music status: its volume",
+  "file": "src/main.cpp",
+  "code": "volumeStep\\(st\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]\\)",
+  "module": "SceShell",
+  "from": "0x20B9A4",
+  "at": "0x20BA72"
+ },
+ {
+  "what": "music status: shuffle",
+  "file": "src/main.cpp",
+  "code": "modesSaid\\(st\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceMusicBrowser",
+  "from": "0x4BB12",
+  "at": "0x4BB46"
+ },
+ {
+  "what": "music status: repeat",
+  "file": "src/main.cpp",
+  "code": "modesSaid\\(st\\[\\w+ / 4\\], st\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceMusicBrowser",
+  "from": "0x4BB12",
+  "at": "0x4BB4C"
+ },
+ {
+  "what": "music song: its size",
+  "module": "SceMusicBrowser",
+  "from": "0x8C716",
+  "at": "0x8C732",
+  "value": "0x1810"
+ },
+ {
+  "what": "music song: its length",
+  "module": "SceMusicBrowser",
+  "from": "0x4BBF2",
+  "at": "0x4BC52",
+  "value": "0x8"
+ },
+ {
+  "what": "music song: its title",
+  "module": "SceMusicBrowser",
+  "from": "0x4BBF2",
+  "at": "0x4BBFA",
+  "value": "0xC"
+ },
+ {
+  "what": "music song: its album",
+  "module": "SceMusicBrowser",
+  "from": "0x4BBF2",
+  "at": "0x4BC02",
+  "value": "0x80C"
+ },
+ {
+  "what": "music song: its artist",
+  "module": "SceMusicBrowser",
+  "from": "0x4BBF2",
+  "at": "0x4BBFE",
+  "value": "0x100C"
+ },
+ {
+  "what": "picture list: the picked picture's size",
+  "file": "src/own_picture.cpp",
+  "code": "kInfoSize = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceSettings",
+  "from": "0x11FA26",
+  "at": "0x11FAD6",
+  "to": "0x11FB90"
+ },
+ {
+  "what": "picture list: unk_0x54",
+  "module": "SceSettings",
+  "from": "0x11FA26",
+  "at": "0x11FAE0",
+  "to": "0x11FB90",
+  "value": "0x54",
+  "add": "0x4C"
+ },
+ {
+  "what": "picture list: unk_0x58 and unk_0x5C",
+  "module": "SceSettings",
+  "from": "0x11FA26",
+  "at": "0x11FAE4",
+  "to": "0x11FB90",
+  "value": "0x5C",
+  "add": "0x4C",
+  "second": true
+ },
+ {
+  "what": "picked picture: its type",
+  "file": "src/own_picture.cpp",
+  "code": "char path\\[(0x[0-9A-Fa-f]+|\\d+)\\]",
+  "module": "SceSettings",
+  "from": "0x120148",
+  "at": "0x12024E",
+  "to": "0x120264",
+  "add": "0xC"
+ },
+ {
+  "what": "picked picture: its orientation",
+  "module": "SceSettings",
+  "from": "0x120148",
+  "at": "0x120256",
+  "to": "0x120264",
+  "value": "0x52C",
+  "add": "0xC"
+ },
+ {
+  "what": "a button: the colour of its word while it is off",
+  "file": "src/picture_page.cpp",
+  "code": "kOffColour = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceSettings",
+  "from": "0x115E0E",
+  "at": "0x1162D4",
+  "to": "0x11636C"
+ },
+ {
+  "what": "Settings' own keys (KeysInfo) are given out by the same code",
+  "same": "SceSystemSettingsCore"
+ },
+ {
+  "what": "the picture list's own side",
+  "same": "SceCommonDialog"
+ },
+ {
+  "what": "the music service's calls",
+  "same": "SceShellSvc"
+ },
+ {
+  "what": "an event: its row in the table",
+  "file": "src/notify_panel.cpp",
+  "code": "id = \\(const uint32_t\\*\\)\\(ev \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x23B524",
+  "at": "0x23B55A"
+ },
+ {
+  "what": "an event: its count of changes",
+  "file": "src/notify_panel.cpp",
+  "code": "\\*\\(const uint32_t\\*\\)\\(ev \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x171DE2",
+  "at": "0x171E9A"
+ },
+ {
+  "what": "an event: when it came",
+  "file": "src/notify_panel.cpp",
+  "code": "time = lsdbString\\(ev \\+ (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "SceShell",
+  "from": "0x23F6CA",
+  "at": "0x23F706"
+ },
+ {
+  "what": "a row's item: its mode",
+  "file": "src/notify_panel.cpp",
+  "code": "\\*\\)\\(item \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x175520",
+  "at": "0x175520",
+  "to": "0x175526"
+ },
+ {
+  "what": "a row's item: its event",
+  "file": "src/notify_panel.cpp",
+  "code": "recordEvent\\(m, item \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x175238",
+  "at": "0x175262"
+ },
+ {
+  "what": "an event given back: its row in the table",
+  "file": "src/notify_panel.cpp",
+  "code": "event\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x17F48E",
+  "at": "0x17F4EA",
+  "second": true
+ },
+ {
+  "what": "row factory: the row asked for",
+  "file": "src/notify_panel.cpp",
+  "code": "asked\\[(0x[0-9A-Fa-f]+|\\d+)\\]",
+  "module": "SceShell",
+  "from": "0x429B20",
+  "at": "0x429EA0",
+  "to": "0x429F18",
+  "times": 4
+ },
+ {
+  "what": "PAF's own rate: where it keeps how long pictures took to make",
+  "module": "ScePaf",
+  "from": "0x4833A",
+  "at": "0x4833E",
+  "to": "0x48444",
+  "bytes": "4EF67070C8F23010"
+ },
+ {
+  "what": "PAF's own rate: the average of those, 6 further on",
+  "module": "ScePaf",
+  "from": "0x4833A",
+  "at": "0x48432",
+  "to": "0x48444",
+  "bytes": "4EF6A072C8F23012"
+ },
+ {
+  "what": "PAF's own rate: the average of the whole, just before",
+  "module": "ScePaf",
+  "from": "0x47FB8",
+  "at": "0x480E0",
+  "to": "0x4817E",
+  "bytes": "4EF66872C8F23012"
+ },
+ {
+  "what": "a row's class: where its lines go once laid out (its slot, as Sony calls it)",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(vt \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x17DCDC",
+  "at": "0x17DD02",
+  "to": "0x17DD0A"
+ },
+ {
+  "what": "a row's item: its event's kind (msg_type)",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(made->item \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x17AEEC",
+  "at": "0x17AF18"
+ },
+ {
+  "what": "a row's item: its mode, for its icon",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(const int\\*\\)\\(entry \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "SceShell",
+  "from": "0x175520",
+  "at": "0x175520",
+  "to": "0x175526"
+ },
+ {
+  "what": "a download's row: its event's kind, as its own tap reads it",
+  "file": "src/notify_panel.cpp",
+  "code": " t = \\(\\(const uint32_t\\*\\)ev\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x179668",
+  "at": "0x17966E",
+  "add": "0x8"
+ },
+ {
+  "what": "a download's row: its event's action, as its own tap reads it",
+  "file": "src/notify_panel.cpp",
+  "code": "action = \\(\\(const uint32_t\\*\\)ev\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x179668",
+  "at": "0x1796CA",
+  "add": "0x8"
+ },
+ {
+  "what": "a download's row: its event's row in the table, which download_plugin is given",
+  "module": "SceShell",
+  "from": "0x179668",
+  "at": "0x1796FC",
+  "value": "0x18",
+  "add": "0x8"
+ },
+ {
+  "what": "download_plugin: the slot a tap calls",
+  "file": "src/notify_panel.cpp",
+  "code": "\"download_plugin\", (0x[0-9A-Fa-f]+|\\d+), 0x30\\)",
+  "module": "SceShell",
+  "from": "0x179668",
+  "at": "0x179700",
+  "name": [
+   "0x1796E8",
+   "download_plugin"
+  ]
+ },
+ {
+  "what": "download_plugin: the function in that slot",
+  "module": "SceShell",
+  "from": "0x123DD0",
+  "at": "0x123DD0",
+  "bytes": "30B589B0"
+ },
+ {
+  "what": "a widget: its scene",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(const uint32_t\\*\\)\\(widget \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x13D43A",
+  "at": "0x13D51E",
+  "to": "0x13D81A"
+ },
+ {
+  "what": "a scene: its place in the order they are drawn and touched",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(const uint32_t\\*\\)\\(scene \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x13D43A",
+  "at": "0x13D52A",
+  "to": "0x13D81A"
+ },
+ {
+  "what": "a scene: its own order in that",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(const uint8_t\\*\\)\\(scene \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x13D43A",
+  "at": "0x13D522",
+  "to": "0x13D81A"
+ },
+ {
+  "what": "PAF's environment: the modal widget that takes touches outside it",
+  "file": "src/notify_panel.cpp",
+  "code": "outside = \\*\\(const uint32_t\\*\\)\\(env \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x13D43A",
+  "at": "0x13D464",
+  "to": "0x13D81A"
+ },
+ {
+  "what": "PAF's environment: the modal widget",
+  "file": "src/notify_panel.cpp",
+  "code": "full = \\*\\(const uint32_t\\*\\)\\(env \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x13D43A",
+  "at": "0x13D45E",
+  "to": "0x13D81A"
+ },
+ {
+  "what": "PAF's environment: every modal widget",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(const uint32_t\\* const\\*\\)\\(env \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x13D43A",
+  "at": "0x13D650",
+  "to": "0x13D81A"
+ },
+ {
+  "what": "PAF's environment: how many",
+  "file": "src/notify_panel.cpp",
+  "code": "count = \\*\\(const uint32_t\\*\\)\\(env \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x13D43A",
+  "at": "0x13D44E",
+  "to": "0x13D81A"
+ },
+ {
+  "what": "PAF's environment: from one modal widget to the next",
+  "file": "src/notify_panel.cpp",
+  "code": "modal \\+= (0x[0-9A-Fa-f]+|\\d+) / 4",
+  "module": "ScePaf",
+  "from": "0x13D43A",
+  "at": "0x13D7EC",
+  "to": "0x13D81A"
+ },
+ {
+  "what": "start screen: the theme (as ours opens)",
+  "file": "src/notify_panel.cpp",
+  "code": "theme = \\(\\(const uint32_t\\*\\)g_obj\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x23B85A",
+  "at": "0x23CF6C",
+  "to": "0x23CFC4"
+ },
+ {
+  "what": "scroll view: the widget that carries its rows",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(\\(const uint32_t\\*\\)g_list\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "ScePaf",
+  "from": "0x118298",
+  "at": "0x1182AE"
+ }
+]

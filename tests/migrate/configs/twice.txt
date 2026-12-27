@@ -1,0 +1,5 @@
+*main
+ur0:tai/startscreenmusic.suprx
+ur0:tai/pngshot.suprx
+*main
+ur0:/tai/startscreenmusic.suprx

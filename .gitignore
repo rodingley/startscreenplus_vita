@@ -1,4 +1,12 @@
 build/
 third_party/paf/
 test-music/
+test-themes/
+later/
+_to_delete/
+tools/notify_test/
+tools/fetch_crash.sh
+tools/send_file.sh
+PLAN.md
 .DS_Store
+__pycache__/

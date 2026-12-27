@@ -1,90 +1,248 @@
-# Start Screen Music for PS Vita
+# Start Screen Plus for PS Vita
 
-Music controls on the PS Vita's start screen (lock screen), built from the Vita's own parts. PS Vita plugin by rodi.
+Music controls, a notification panel and a button peel on the PS Vita's start screen (lock screen), with ViTube Music support. It is native: built from the Vita's own parts. PS Vita plugin by rodi.
 
-![Start Screen Music on the PS Vita's start screen](images/start_screen.png)
+**Start Screen Plus used to be Start Screen Music.** 2.0 is a major update to it, with a new name. Start Screen Music updates to it by itself (see [Coming from Start Screen Music](#coming-from-start-screen-music)).
 
-While a song is playing, or paused with the Music app or its LiveArea open, the start screen shows the song's cover, title, artist and time, a volume bar, and previous / play / next: whenever the Quick Menu shows its Music row, wherever the music was started. It is the Quick Menu's own Music row, laid out on the start screen with the clock. Like the clock, it is simply there when the screen lights up, and a new song's title and cover replace the old ones the way the Quick Menu's do. When the Music LiveArea closes, it goes. After the Vita has slept with the music paused, it comes back once you unlock the Vita.
+![Start Screen Plus on the PS Vita's start screen](images/start_screen.png)
 
-Everything on it is Sony's, read from the Vita while it runs; nothing of Sony's ships with the plugin:
+## Features
 
-- the buttons, icons, volume bar and text styles: the Quick Menu's Music row (`vs0:vsh/shell/impose_plugin.rco`), in the system font;
-- "Unknown" for a song without a title or artist: the Quick Menu's own string, in all 20 of the Vita's languages;
-- the square for a song without a cover: the Music app's own (`vs0:app/NPXS10009/musicbrowser_plugin.rco`);
-- the glass behind it: the home screen's soft glass edge (`vs0:vsh/shell/applauncher_plugin.rco`) round the filled box Sony made for the start screen's notifications (`vs0:vsh/shell/power_manage_plugin.rco`);
-- the song's time: played / length, as the Music app shows it;
-- the layout: the start screen's own margins (the cover's left edge on the speaker line, and 16 px from the edge: the gap the clock keeps), and the theme's clock colour.
+- **Music panel:** the song that is playing, with its cover, a volume bar and shuffle, previous, play, next and repeat.
+- **Notification panel:** the notifications that arrive while the Vita is locked. Tap one to open its app.
+- **ViTube Music support:** songs you download in ViTube Music appear in the Vita's Music app and play like any other song.
+- **Button peel:** hold the back button to peel the start screen, as it closes a LiveArea.
+- **Peel Background:** the picture behind the peel and the passcode screen, your theme's or your own.
+- **Passcode screen:** dark keys, to match the panels.
+- **Your theme:** both panels take its notification colours, line up with its clock and never cover it.
+- **Settings:** its own page in the Vita's Settings app, in all 20 of the Vita's languages.
+- **Updates:** new versions download in the background.
+- **Native:** the buttons, icons, sounds and text styles are Sony's, read from the Vita while it runs. No Sony files ship with the plugin.
 
-It always sits on the left, in line with the clock: top left, or bottom left when the theme puts the clock top left or bottom right.
+### Music panel
+
+It shows the song's cover, title, artist and time, a volume bar, and shuffle, previous, play, next and repeat. It is the Quick Menu's own Music row, scaled evenly to fit its panel, and it shows when that row does: while a song is playing, or paused with the Music app or its LiveArea open. After the Vita has slept with the music paused, it comes back once you unlock the Vita.
+
+- A long title slides.
+- Shuffle and repeat are the Music app's own: change them here or there, and both show it. White is on, dimmed is off, and a small 1 is repeat for one song.
+- Previous starts the song again; in its first second, it goes to the song before. Hold previous or next to run back or on through the song.
+- The volume bar sets the music's own volume, in the Quick Menu's 16 steps. The volume buttons still set the whole Vita's.
+
+### Notification panel
+
+It shows the notifications that arrive while the Vita is locked, the newest at the top, each with how long ago it came. It takes the place of Sony's own list on the start screen.
+
+- It fits three rows and scrolls from the fourth, with Sony's scroll bar. When a new one arrives, it goes back to the top.
+- Text too long for its row slides.
+- Tap a notification to unlock the Vita and open its app, as the home screen's notifications do. If a passcode is set, the passcode screen comes first. A notification with nothing to open only unlocks the Vita.
+- As on the home screen, each app has one notification at a time: its new one replaces the last.
+
+### ViTube Music support
+
+Start Screen Plus works with [ViTube Music](https://github.com/PupueStudios/vitube-music), a YouTube Music homebrew app. Songs you download there appear in the Vita's Music app, with their title, artist, album and cover. They then play like any other song.
+
+1. Download a song in ViTube Music.
+2. Close ViTube Music and leave the Vita on for a minute.
+3. Open the Music app and play it.
+
+Songs you only stream in ViTube Music don't show on the start screen.
+
+**When:** the plugin looks for new downloads every few seconds, and adds them one at a time in the background, the oldest first. The first time, it also adds everything you had already downloaded. It waits while:
+
+- a game or another homebrew app is open, or left open behind its LiveArea (the Vita's own apps and ViTube Music itself don't count);
+- the battery is low and the Vita isn't charging;
+- the memory card is full, or the Music app has its limit of 10,000 songs.
+
+**What to know:**
+
+- Only ViTube Music's downloads are added, and only while the app is installed.
+- Each song is copied, its sound unchanged. The download stays in ViTube Music, so the song takes its space on the memory card twice.
+- A song is added once. If you delete it in the Music app, it stays deleted. If you delete it in ViTube Music, it stays in the Music app.
+- A download the Music app can't play, or one that fails three times, is left out.
+- The plugin keeps track of up to 4,096 songs.
+- There is no setting for this: it does nothing without ViTube Music.
+
+### Button peel
+
+Hold the back button and the start screen peels. The peel, its sound and the passcode screen after it are Sony's own, and peeling by touch works as before. The back button is ○, or X on a Vita where ○ is the enter button.
+
+### Where the panels go
+
+The plugin places the panels itself, by where your theme puts the clock. It never moves or covers the clock: the first panel lines up with the clock and the second with the first, on the left where there is room, clear of the peel. With Primary Panel set to Music, the two swap.
+
+| Clock | Notifications | Music, with notifications | Music alone |
+| --- | --- | --- | --- |
+| Bottom left (the Vita's own place) | Top left | Top right | Top left |
+| Top left | Bottom left | Bottom right | Bottom left |
+| Bottom right | Bottom left | Top left | Bottom left |
+
+The notification panel grows with its rows, up to three. When the first notification arrives, the music slides over to make room.
+
+### Look
+
+- **Without a custom theme:** dark glass inside the frame Sony draws round its own notifications. You choose how dark the glass is.
+- **With a custom theme:** both panels take the background, border and text colours the theme gives its notifications. If the theme gives them no background, the panels have none either.
+- **Passcode screen:** its keys are the Vita's own dark ones, to match the panels, whichever Peel Background you choose. A pressed key lights up white. Every other keypad and keyboard stays as it was.
+
+![Both panels with a custom theme](images/theme.png)
+
+![The passcode screen with its dark keys](images/passcode.png)
 
 ### PS Vita universal
 
 It works like one of the Vita's own features:
 
-- Every language: Sony's own words, in your system language; titles and artists in any script.
-- Every theme: in your theme's clock colour, on dark glass that keeps it readable on any wallpaper, and out of the clock's way wherever the theme puts it.
-- Part of the start screen: it fades with the clock when you peel the screen, and its buttons work while a notification shows.
-- Long titles scroll, like the Quick Menu's.
-- Volume by touch: drag the bar. It follows your finger and settles on the nearest step when you let go, like the Quick Menu's.
-- Covers at once: every song shows its cover straight away, even the first time it plays.
-- No slowdown: the Vita starts as fast as before.
-- Music from anywhere: the Music app, its LiveArea or the Quick Menu.
+- Every language: the settings are in all 20 of the Vita's languages, and titles and artists show in any script.
+- Every theme and clock place.
+- The passcode lock: a tap and a peel both go through it.
+
+The PS TV has no start screen, so the panels and the settings page don't show there.
+
+## Settings
+
+![The settings page](images/settings.png)
+
+Settings > Theme & Background > Start Screen Plus. After a new install or an update from Start Screen Music, it appears at the second restart (see [Download and install](#download-and-install)).
+
+| Setting | What it does | Standard |
+| --- | --- | --- |
+| Music | Shows the music panel. | On |
+| Notifications | Shows the notification panel. When it is off, the start screen shows no notifications at all. | On |
+| Primary Panel | Which panel is next to the clock when both show. A panel on its own is always there. | Notifications |
+| Panel Opacity | How dark the glass behind both panels is: 25%, 50% or 75%. With a custom theme, the theme's colours are used instead. | 50% |
+| Peel Background | The picture behind the start screen when you peel it, and behind the passcode screen. | Default |
+| Peel with Button | Lets you peel the start screen by holding the back button. Peeling by touch always works. | On |
+
+A setting that would do nothing isn't shown: Panel Opacity with a custom theme or with both panels off, and Primary Panel unless both panels are on.
+
+A change shows the next time the start screen comes up.
+
+### Peel Background
+
+Its page works like Sony's own Start Screen page beside it, with three pictures in the same order:
+
+- **The current theme** (under the theme's name, or Home Screen): the picture of the home screen page you were last on. It changes with the theme and the page. One of the Vita's own moving backgrounds shows as a still picture.
+- **Image:** your own picture. Tap it to open the same list of photos Sony's page opens, and tap it again later to pick another. See [Your own picture](#your-own-picture).
+- **Default:** Sony's own blue. The plugin starts with it.
+
+Tap the theme or Default to see it larger, then choose Select.
+
+The picture you choose is used for both the peel and the passcode screen. If it can't be read, Sony's blue stays.
+
+#### Your own picture
+
+- **Size:** 960 x 544 fits the whole screen exactly; the status bar covers its top 32 pixels. A picture made for a theme's background (960 x 512) works too. Any other size is cropped from the middle and scaled to fill the screen.
+- **Type:** any picture the Vita's Photos app shows, such as a PNG or JPEG. A theme needs PNGs in 256 colours; here the plugin does that for you.
+- **Getting it on the Vita:** use Content Manager, or copy it over and choose Export media in VitaShell. It then shows in the list of photos.
+
+![The start screen half peeled, with an own picture behind it](images/peel.png)
+
+![The same picture on the passcode screen](images/passcode_theme.png)
 
 ## Download and install
 
-Get `startscreenmusic.suprx` from the [Releases](../../releases) page. Every homebrew firmware, 3.60 to 3.74, with taiHEN: tested on a PCH-1000 with 3.65 (Ensō, an SD2Vita through StorageMgr); checked against every firmware from 3.60 to 3.74. The plugin checks SceShell before hooking it, and on a firmware it doesn't know it does nothing.
+Get `StartScreenPlus.suprx` from the [Releases](../../releases) page. Every homebrew firmware, 3.60 to 3.74, with taiHEN: tested on a PCH-1000 with 3.65 (Ensō, an SD2Vita through StorageMgr). The other firmwares are checked against each one's own system files, not run on a Vita. The plugin checks SceShell before hooking it, and on a firmware it doesn't know it does nothing.
 
-1. Copy `startscreenmusic.suprx` to `ur0:tai/`.
-2. Add it under `*main` in `ur0:tai/config.txt`:
+### Coming from Start Screen Music
+
+There is nothing to do on most Vitas: Start Screen Music updates itself to Start Screen Plus. On 3.60 to 3.68 without iTLS-Enso it can't reach GitHub (see [Updates](#updates)): install Start Screen Plus by hand, as below.
+
+At the first restart after the update, the plugin:
+
+- copies itself to `ur0:tai/StartScreenPlus.suprx`;
+- changes its own line in `ur0:tai/config.txt` to the new name, and adds two lines at the end for the settings page;
+- keeps your old file as `ur0:tai/config_before_StartScreenPlus.txt`;
+- moves `ux0:data/startscreenmusic` to `ux0:data/StartScreenPlus`, so your covers stay.
+
+Leave the Vita on for a few minutes before the second restart. At that one, the settings page appears, and the plugin removes the old `startscreenmusic.suprx` with its log and update files.
+
+To move by hand: copy `StartScreenPlus.suprx` to `ur0:tai/`, change the line `ur0:tai/startscreenmusic.suprx` in `config.txt` to `ur0:tai/StartScreenPlus.suprx`, and restart. Change the line; don't keep both. The plugin does the rest.
+
+### New install
+
+1. Copy `StartScreenPlus.suprx` to `ur0:tai/`.
+2. Open `ur0:tai/config.txt`. If your Vita has `ux0:tai/config.txt`, use that one: taiHEN reads it instead.
+3. Add these lines. The first pair is for the start screen, the second for the settings page:
 
    ```
    *main
-   ur0:tai/startscreenmusic.suprx
+   ur0:tai/StartScreenPlus.suprx
+
+   *NPXS10015
+   ur0:tai/StartScreenPlus.suprx
    ```
 
-3. Restart the Vita.
+   If the file already has a `*main` line, add only the path under it.
+4. Restart the Vita.
 
-To remove it, delete that line and restart (and the `ux0:data/startscreenmusic` folder, if you like). If the Vita ever won't start, hold L while it boots: Ensō then skips all plugins.
+If you leave out the second pair, the plugin adds it at the end of the file by itself. It keeps the file as it was beside it, as `config_before_StartScreenPlus.txt`. The settings page then appears at the second restart.
+
+### Removing it
+
+1. In `config.txt`, delete both `ur0:tai/StartScreenPlus.suprx` lines, and the `*NPXS10015` line directly above the second one if nothing else is under it. Leave any other `*NPXS10015` lines: they belong to other plugins.
+2. Restart the Vita.
+3. Delete what is left, if you like: the `StartScreenPlus` files in `ur0:tai/`, `config_before_StartScreenPlus.txt`, and the folders `ur0:data/StartScreenPlus` and `ux0:data/StartScreenPlus`.
+
+Songs added from ViTube Music stay in the Music app until you delete them there.
+
+If the Vita ever won't start, hold L while it boots: Ensō then skips all plugins.
 
 ### Updates
 
-The plugin keeps itself up to date. Once a boot, two minutes after the Vita starts, it asks this repository for its latest release (if Wi-Fi isn't connected yet, it waits for it). When there is a newer version, it downloads it in the background and puts it in place of the old one; the new version starts with the next restart. There is no pop-up and nothing to press.
+The plugin keeps itself up to date. Once a boot, two minutes after the Vita starts, it asks this repository for its latest release. If Wi-Fi isn't connected yet, it keeps looking for 30 minutes. When there is a newer version, it downloads it in the background and puts it in place of the old one; the new version starts with the next restart. There is no pop-up and nothing to press.
+
+**On 3.60 to 3.68 you need [iTLS-Enso](https://github.com/SKGleba/iTLS-Enso) for updates.** Those firmwares have no TLS 1.2, which GitHub needs; iTLS-Enso adds it, on a Vita with Ensō. Without it everything else works, but the plugin can't update itself: copy each new version to `ur0:tai/` by hand.
 
 To update straight away: restart the Vita, keep it on Wi-Fi for 3 minutes, then restart it again.
 
-If a check is ever cut short three times (the Vita turned off during it, say), that version stops checking, so an update can never get in the way of starting the Vita.
+If a check is cut short three times, by turning the Vita off during it for example, that version stops checking. An update can then never stop the Vita from starting.
 
 ### Covers
 
-From the song's file in `ux0:music`: an MP3's ID3 picture, or an M4A / MP4's cover. SceShell has about 1 MB of memory free, so each cover is decoded a little at a time and made a 120 px square (it shows at 110 px). It is prepared as the song starts, at the lowest priority, and shows the moment the start screen lights up. JPEG and PNG covers both work; progressive JPEGs and interlaced PNGs show the no-cover square.
+From the song's file in `ux0:music`: an MP3's ID3 picture, or an M4A / MP4's cover. SceShell has about 1 MB of memory free, so each cover is decoded a little at a time and made a 120 px square. JPEG and PNG covers both work; progressive JPEGs and interlaced PNGs show the no-cover square.
 
-Like the Vita's own media apps, the plugin keeps the small covers on the memory card, one for each album, so a song shows its cover at once, even after a restart. As the Music app does, it looks for new songs when the Music LiveArea opens and makes their covers in the background, so even a song's first play shows its cover straight away. A song whose file has changed has its cover made again, and once there are 300 covers (about 13 MB) the oldest go.
+Like the Vita's own media apps, the plugin keeps the small covers on the memory card, one for each album. A song then shows its cover at once, even after a restart. As the Music app does, it looks for new songs when the Music LiveArea opens and makes their covers in the background. A song whose file has changed has its cover made again, and once there are 300 covers (about 13 MB) the oldest go.
 
 ### Files on the Vita
 
 In `ur0:tai/`:
 
-- `startscreenmusic.suprx`: the plugin;
-- `startscreenmusic_log.txt` (and `_log_prev.txt`, the boot before): one line a song, the update check, and anything that went wrong;
-- `startscreenmusic_update.txt`: the update check's notes (which version, how many checks were cut short, the last version installed).
+- `StartScreenPlus.suprx`: the plugin;
+- `StartScreenPlus_settings.txt`: your settings;
+- `StartScreenPlus_log.txt` (and `StartScreenPlus_log_prev.txt`, the boot before): the log, one line per event;
+- `StartScreenPlus_update.txt`: the update check's notes;
+- `config_before_StartScreenPlus.txt`: `config.txt` as it was before the plugin changed it.
 
-In `ux0:data/startscreenmusic/`: the small covers (`covers/`) and the list of songs already looked at (`library.bin`). The folder can be deleted at any time; covers are simply made again.
+In `ur0:data/StartScreenPlus/`, the pictures for Peel Background:
+
+- `own_picture.p8`: the picture you picked;
+- `wallpaper_home.p8` and `wallpaper_home.txt`: the current theme's picture, and which one it was made from;
+- `home_box.p8`: the small one on the settings page.
+
+In `ux0:data/StartScreenPlus/`:
+
+- `covers/` and `library.bin`: the small covers, and the list of songs already looked at;
+- `music_added.bin`: the ViTube Music downloads already added to the Music app;
+- `music_new/`: the song being added.
+
+You can delete both folders at any time. Covers and the theme's picture are made again; your own picture has to be picked again. Without `music_added.bin`, downloads you had deleted from the Music app are added again.
 
 ### Testing and reporting a problem
 
-Start Screen Music is tested on a PCH-1000 with 3.65 and checked against every firmware from 3.60 to 3.74. Reports from other firmwares, the PCH-2000 and the PS TV help most.
+Start Screen Plus is tested on a PCH-1000 with 3.65. Reports from other firmwares and the PCH-2000 help most.
 
-1. Play a song, lock the Vita with the power button and wake it: the song, its cover and the buttons should show. Take a screenshot (PS + START).
-2. Try previous, pause, play, next and the volume bar.
-3. Close the Music app, open its LiveArea again and start the music from its play button, then lock and wake the Vita: the panel should show. Close the LiveArea: the panel should go.
-4. Peel the start screen open: there should be no sound and no crash.
-5. With a theme that puts the clock somewhere else, the panel should sit on the left, out of the clock's way.
+1. Play a song, lock the Vita with the power button and wake it: the music panel should show. Take a screenshot (PS + START).
+2. Get notifications from a few apps while the Vita is locked. They should show in their own panel, which scrolls from the fourth.
+3. Tap a notification: the Vita should unlock, with the passcode screen first if one is set, and open the app.
+4. Hold the back button: the start screen should peel.
+5. Choose a Peel Background, lock the Vita and peel: the picture should show behind the peel and on the passcode screen.
+6. With a theme that puts the clock somewhere else, the panels should sit clear of it.
 
-Send your model, your firmware (Settings > System > System Information), your screenshots, and `ur0:tai/startscreenmusic_log.txt` and `ur0:tai/startscreenmusic_log_prev.txt` in a [GitHub issue](../../issues), or on Discord to `rodingley`.
+Send your model, your firmware (Settings > System > System Information), your screenshots, and `ur0:tai/StartScreenPlus_log.txt` and `ur0:tai/StartScreenPlus_log_prev.txt` in a [GitHub issue](../../issues), or on Discord to `rodingley`. The log can name the songs you played and the apps your notifications came from.
 
 ## Building from source
 
-You need [VitaSDK](https://vitasdk.org) with taiHEN's stubs (`vdpm install taihen`). The PAF headers aren't in this repository (see Credits and licences); fetch them once:
+You need [VitaSDK](https://vitasdk.org) with taiHEN's stubs (`vdpm install taihen`), and Python 3 and a C++ compiler for your computer, which run the checks. The PAF headers aren't in this repository (see Credits and licences); fetch them once:
 
 ```
 sh tools/get_paf.sh
@@ -94,43 +252,65 @@ Then:
 
 ```
 mkdir build && cd build
-cmake ..
+cmake -DFIRMWARE_CHECK=OFF ..
 make
 ```
 
-The result is `build/startscreenmusic.suprx`.
+The result is `build/StartScreenPlus.suprx`.
 
-`make` also runs two checks: the panel's centring (`tools/check_centring.py`), and a check against every firmware from 3.60 to 3.74, which needs each firmware's unpacked files and isn't in this repository. Without it, configure with `cmake -DFIRMWARE_CHECK=OFF ..`.
+`make` also runs the plugin's checks (`tests/`), and stops if one fails. `FIRMWARE_CHECK` is the check against every firmware from 3.60 to 3.74. It needs each firmware's unpacked files, which aren't in this repository, so it is off here.
 
 With VitaShell's FTP on (SELECT in VitaShell), `make send` builds and puts the plugin in `ur0:tai/`, and `make log` brings back its log and any new screenshots (deleting those from the Vita). Set the Vita's IP once with `cmake -DVITA_IP=192.168.1.20 ..`.
 
 ### Publishing a new version
 
-1. Raise `VERSION` in `CMakeLists.txt` (`1.0` → `1.1`, ...).
-2. `make release` builds and copies the plugin to `release/startscreenmusic.suprx`.
-3. Commit and push, then publish a GitHub release tagged `v` + that version (`v1.1`, ...) with the `.suprx` attached.
+1. Raise `VERSION` in `CMakeLists.txt` (`2.0` → `2.1`, ...).
+2. `make release` builds and copies the plugin to `release/StartScreenPlus.suprx`.
+3. Commit and push, then publish a GitHub release tagged `v` + that version (`v2.1`, ...) with the `.suprx` attached.
 
-The auto-updater reads the latest release's tag and downloads `release/startscreenmusic.suprx` at that tag through api.github.com (the Vita cannot make secure connections to GitHub's release file servers).
+The auto-updater reads the latest release's tag and downloads `release/StartScreenPlus.suprx` at that tag through api.github.com (the Vita cannot make secure connections to GitHub's release file servers).
 
 ## How it works
 
 | File | What it does |
 | --- | --- |
-| `src/main.cpp` | Hooks the start screen, builds the panel from the Quick Menu's Music row and places it by the theme's clock, follows the music player and the Music LiveArea, and finds, keeps, saves and makes ahead each album's cover |
-| `src/cover_image.cpp` | Turns a JPEG or PNG cover into a small 120 px picture, a little at a time |
+| `src/main.cpp` | Hooks the start screen, builds the music panel from the Quick Menu's Music row, follows the music player and the Music LiveArea, finds and keeps each album's cover, and writes the log |
+| `src/cover_image.cpp` | Turns a JPEG or PNG cover into a small picture, a little at a time |
+| `src/mode_icons.cpp`, `src/music_modes.h` | The shuffle and repeat buttons, always the same as in the Music app |
+| `src/notify_panel.cpp` | The notification panel: Sony's own list, made to work like the home screen's panel. Also where both panels go, the theme's colours, and opening a tapped notification |
+| `src/peel.cpp` | The button peel, on Sony's own page turn |
+| `src/settings_page.cpp`, `src/settings_words.h` | The settings page in Sony's Settings app, and its words in 20 languages |
+| `src/settings.cpp`, `src/settings_file.cpp` | Keeps the settings in a file and reads them at each start screen |
+| `src/picture_page.cpp`, `src/peel_page.h`, `src/page_row.h`, `src/set_page.h` | The Peel Background page, its second page, and how they behave |
+| `src/own_picture.cpp`, `src/picture_p8.cpp` | Peel Background's Image: opens Sony's list of photos and makes the plugin's copy of the one you pick |
+| `src/home_picture.cpp`, `src/home_follow.h` | Peel Background's current theme: which home screen page is showing, and when its picture is needed |
+| `src/home_picture_file.cpp`, `src/home_picture_read.cpp` | Finds that page's picture and makes the plugin's copy |
+| `src/home_wave.cpp`, `src/home_wave_numbers.h` | Draws one of the Vita's own moving backgrounds as a still picture |
+| `src/wallpaper.cpp`, `src/wallpaper_passcode.cpp` | Shows the picture behind the peel and on the passcode screen |
+| `src/passcode_keys.h` | The passcode screen's dark keys: which keypad gets them, and when |
+| `src/music_import.cpp`, `src/m4a.cpp` | Adds ViTube Music's downloads to the Music app: makes each one an M4A with its title and cover, and hands it to Sony's own music service |
+| `src/migrate.cpp`, `src/config_edit.cpp` | Moves Start Screen Music to Start Screen Plus: its file, its `config.txt` lines and its data folder |
 | `src/updater.cpp`, `src/update_certs.h` | The auto-updater: checks GitHub, downloads a new version and puts it in place |
+| `src/paf_call.h` | How Sony's functions take decimal numbers, whichever way VitaSDK was built |
 | `src/sysmem_stub.S` | System functions the plugin calls that VitaSDK doesn't link for plugins |
 | `tools/get_paf.sh` | Fetches the PAF headers |
 | `tools/fetch_log.sh` | `make log`: brings back the log and screenshots |
 | `tools/rco_dump.py` | Reads the Vita's RCO resource files |
-| `tools/check_centring.py`, `tests/centring/` | On every `make`: measures the panel on the README picture and on test screenshots; the gaps on opposite sides must match |
-| `tests/firmware/misses.json` | Mistakes the firmware check must keep catching |
+| `tools/check_centring.py`, `tests/centring/` | Measures the panels on the README picture and on test screenshots; the gaps on opposite sides must match |
+| `tests/migrate/` | The `config.txt` changes, read back by taiHEN's own parser, and the whole move with the power going off at every step |
+| `tests/settings/` | The settings file, and every word in all 20 languages |
+| `tests/picture_page/` | The Peel Background page: what each tap does, and that it is never left empty |
+| `tests/home_picture/`, `tests/own_picture/`, `tests/wallpaper/` | The Peel Background pictures, damaged files too, and the picture being there at the first start screen |
+| `tests/music_import/` | The songs from ViTube Music: damaged files, and the power going off at every step |
+| `tests/hooks/`, `tests/calls/` | That the plugin only hooks parts no other app shares, and calls Sony's functions the way they expect |
+| `tests/keys/`, `tests/firmware/` | Part of the firmware check: the passcode keypad on every firmware, and mistakes the check must keep catching |
+| `tests/notify/` | Run by hand: Sony's own code filling the notification panel |
 
 ## Legal notice
 
 This is an unofficial, non-commercial project. It is not made, endorsed, sponsored or approved by Sony Interactive Entertainment, and is not affiliated with it in any way.
 
-"PlayStation" and "PS Vita" are trademarks of Sony Interactive Entertainment. All trademarks belong to their respective owners and are used only to describe what this software works with.
+"PlayStation" and "PS Vita" are trademarks of Sony Interactive Entertainment. YouTube and YouTube Music are trademarks of Google LLC. All trademarks belong to their respective owners and are used only to describe what this software works with.
 
 No Sony files are included in this repository or its releases: the plugin reads the Vita's own parts from the Vita while it runs.
 
@@ -140,15 +320,18 @@ If you are a rights holder and have a concern about this project, please open an
 
 ## Credits and licences
 
-- Start Screen Music: rodi - Instagram `@rodingley`, Discord `rodingley`
-- Idea: DavidGamerAnimations (Reddit `u/Prior_Ad_2344`)
+- Start Screen Plus: rodi - Instagram `@rodingley`, Discord `rodingley`
+- Support rodi's work on [Ko-fi](https://ko-fi.com/N0Q52CZPS1).
+- Idea (the music controls): DavidGamerAnimations (Reddit `u/Prior_Ad_2344`)
+- Adding a page to the Settings app: the method follows [HENkaku](https://github.com/henkaku/henkaku)'s own settings, by molecule (MIT licence)
+- Songs from ViTube Music: [ViTube Music](https://github.com/PupueStudios/vitube-music) by PupueStudios keeps the downloads; no code from it is used
 - PAF headers (`third_party/paf`, fetched by `tools/get_paf.sh`): [ScePaf-RE](https://github.com/GrapheneCt/ScePaf-RE) b76d6ae by GrapheneCt, patched with [vitasdk-paf-component](https://github.com/Princess-of-Sleeping/vitasdk-paf-component) 9a68b07 by Princess-of-Sleeping (MIT licence). ScePaf-RE has no licence file, so its headers aren't in this repository.
-- Start screen setup offsets: Skinpeel's `skinpeel.c`
+- taiHEN's config parser (`tests/migrate`): [taihen-parser](https://github.com/DaveeFTW/taihen-parser) by DaveeFTW 6d817fd (MIT licence, `tests/migrate/taihen-parser/LICENSE`)
 - Music service methods: [libSceMusic](https://github.com/GrapheneCt/libSceMusic) by GrapheneCt
 - Shell service lookup, switching the buttons on and loading covers: [vita-shell-companion](https://github.com/Breezyslasher/vita-shell-companion) by Breezyslasher
 - JPEG decoding (`third_party/picojpeg`): [picojpeg](https://github.com/richgel999/picojpeg) 8ab33a9 (v1.1) by Rich Geldreich (public domain)
 - PNG unpacking (`third_party/uzlib`): [uzlib](https://github.com/pfalcon/uzlib) 6d60d65 by Paul Sokolovsky (zlib licence, `third_party/uzlib/LICENSE`)
 - Root certificates for the update check (`src/update_certs.h`): the Mozilla list, as Debian's ca-certificates ships it
-- Quick Menu row, clock layout, no-cover square and strings: read from the Vita's `vs0:` with `tools/rco_dump.py`
+- Quick Menu row, notification frame, clock layout, no-cover square and strings: read from the Vita's `vs0:` with `tools/rco_dump.py`
 
-The plugin's own code is (c) 2026 rodi. All rights reserved: you may install and use the plugin, but you may not change it or share changed versions.
+The plugin's own code is (c) 2026 rodi, under its own licence ([`LICENSE`](LICENSE)): you may read it, learn from it and change it for yourself, but not share changed versions or sell it. If it breaks, is reported in an issue here and gets no fix or reply for 12 months, anyone may share a fixed version under another name, with credit.

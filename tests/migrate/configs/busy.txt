@@ -1,0 +1,28 @@
+# ITLS
+*KERNEL
+ur0:tai/storagemgr.skprx
+ur0:tai/0syscall6.skprx
+ur0:tai/nonpdrm.skprx
+ur0:tai/repatch.skprx
+ur0:tai/itls.skprx
+
+*NPXS10015
+ur0:tai/henkaku.suprx
+# ur0:tai/startscreenmusic.suprx
+ur0:tai/startscreenmusic.suprx
+*main
+ur0:tai/henkaku.suprx
+ur0:tai/shellbat.suprx
+ur0:tai/pngshot.suprx
+ur0:tai/startscreenmusic.suprx
+ur0:tai/NoTrpDrm.suprx
+#ur0:tai/startscreenmusic.suprx
+*NPXS10016
+ur0:tai/henkaku.suprx
+
+# Optional QoL plugins
+# ur0:tai/vitabright.skprx
+
+*ALL
+ur0:tai/VitaCaptureHelper.suprx
+

@@ -7,11 +7,16 @@ ip="$1"
 out="$2"
 base="ftp://$ip:1337"
 
-curl --fail -sS -o "$out/startscreenmusic_log.txt" "$base/ur0:/tai/startscreenmusic_log.txt" || {
+curl --fail -sS -o "$out/StartScreenPlus_log.txt" "$base/ur0:/tai/StartScreenPlus_log.txt" || {
     echo "Couldn't reach the Vita at $ip: is VitaShell's FTP on (SELECT)?"
     exit 1
 }
-echo "Log: build/startscreenmusic_log.txt"
+echo "Log: build/StartScreenPlus_log.txt"
+# The start before this one (the log is rotated at each start), so a test
+# over two restarts reads both.
+if curl --fail -sS -o "$out/StartScreenPlus_log_prev.txt" "$base/ur0:/tai/StartScreenPlus_log_prev.txt" 2>/dev/null; then
+    echo "Previous start's log: build/StartScreenPlus_log_prev.txt"
+fi
 # What is in ur0:tai and ux0:music, so test files nobody needs can be found.
 {
     echo "ur0:tai"
@@ -22,40 +27,74 @@ echo "Log: build/startscreenmusic_log.txt"
     curl -sS "$base/ur0:/tai/config.txt"
 } | tr -d '\r' > "$out/vita_files.txt"
 
-# Screenshots are ux0:picture/SCREENSHOT/<folder>/<date>-<time>.<ext>; their
-# names sort by when they were taken. The first time, the last 3 hours'.
+# Screenshots are ux0:picture/SCREENSHOT/<folder>/<name>. One is new if it
+# wasn't on the Vita at the last make log (build/screenshots/.seen), so one
+# taken with the Vita's date set back counts too (the clock tests), and a name
+# with spaces is read whole. Before there is a .seen: those named by date
+# (<date>-<time>.<ext>) after .last; the first time ever, the last 3 hours'.
 shots="$out/screenshots"
 mkdir -p "$shots"
 last=$(cat "$shots/.last" 2>/dev/null || date -v-3H +%Y-%m-%d-%H%M%S)
+case "$last" in  # an older make log could leave a game's name here
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+    *) last=$(date -v-3H +%Y-%m-%d-%H%M%S) ;;
+esac
+seen="$shots/.seen"
+listing="$shots/.listing"
+fails="$shots/.failed"
+pngs="$shots/.new"
 newest="$last"
 count=0
-failed=""
-new=""
-names() { curl --fail -sS "$1" | tr -d '\r' | awk -v want="$2" 'substr($1, 1, 1) == want { print $NF }'; }
-for dir in $(names "$base/ux0:/picture/SCREENSHOT/" d); do
-    for file in $(names "$base/ux0:/picture/SCREENSHOT/$dir/" -); do
-        stamp="${file%.*}"
-        if expr "$stamp" \> "$last" > /dev/null; then
-            if curl --fail -sS -o "$shots/$file" "$base/ux0:/picture/SCREENSHOT/$dir/$file" && [ -s "$shots/$file" ]; then
-                count=$((count + 1))
-                case "$file" in *.png) new="$new $shots/$file" ;; esac
-                curl --fail -sS -o /dev/null -Q "DELE /ux0:/picture/SCREENSHOT/$dir/$file" "$base/" ||
-                    echo "Couldn't delete $file from the Vita"
-                if expr "$stamp" \> "$newest" > /dev/null; then newest="$stamp"; fi
-            else
-                rm -f "$shots/$file"
-                failed="$failed $file"
-            fi
-        fi
-    done
-done
-if [ -n "$failed" ]; then
-    echo "Couldn't bring back:$failed (still on the Vita; make log tries again)"
-    first=$(echo $failed | tr ' ' '\n' | sort | head -1)
-    first="${first%.*}"
-    # .last stays just before the first that failed
-    if expr "$newest" \>= "$first" > /dev/null; then newest="$last"; fi
+: > "$listing"
+: > "$fails"
+: > "$pngs"
+# The names in an FTP listing, whole: what follows its first 8 fields.
+# want: d for folders, - for files.
+names() {
+    curl --fail -sS "$1" | tr -d '\r' | awk -v want="$2" 'substr($1, 1, 1) == want {
+        s = $0; for (i = 1; i <= 8; i++) sub(/^[^ ]+ +/, "", s); print s }'
+}
+url() { printf '%s' "$1" | sed 's/ /%20/g'; }
+names "$base/ux0:/picture/SCREENSHOT/" d > "$shots/.dirs"
+while IFS= read -r dir; do
+    names "$base/ux0:/picture/SCREENSHOT/$(url "$dir")/" - | while IFS= read -r file; do echo "$dir/$file"; done
+done < "$shots/.dirs" >> "$listing"
+rm -f "$shots/.dirs"
+while IFS= read -r path; do
+    file="${path##*/}"
+    stamp="${file%.*}"
+    if [ -f "$seen" ]; then
+        grep -qxF "$path" "$seen" && continue
+    else
+        case "$stamp" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+            *) continue ;;
+        esac
+        expr "$stamp" \> "$last" > /dev/null || continue
+    fi
+    if curl --fail -sS -o "$shots/$file" "$base/ux0:/picture/SCREENSHOT/$(url "$path")" && [ -s "$shots/$file" ]; then
+        count=$((count + 1))
+        case "$file" in *.png) echo "$shots/$file" >> "$pngs" ;; esac
+        curl --fail -sS -o /dev/null -Q "DELE /ux0:/picture/SCREENSHOT/$path" "$base/" ||
+            echo "Couldn't delete $file from the Vita"
+        # Only a date-named screenshot moves .last on (a game-named one,
+        # "Infinity Blade_3", sorted after every date and stopped it).
+        case "$stamp" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9])
+                if expr "$stamp" \> "$newest" > /dev/null; then newest="$stamp"; fi ;;
+        esac
+    else
+        rm -f "$shots/$file"
+        echo "$path" >> "$fails"
+    fi
+done < "$listing"
+if [ -s "$fails" ]; then
+    echo "Couldn't bring back (still on the Vita; make log tries again):"
+    sed 's/^/  /' "$fails"
 fi
+# What was there this time, but for the ones that failed, which stay new.
+grep -vxF -f "$fails" "$listing" > "$seen"
+rm -f "$listing" "$fails"
 echo "$newest" > "$shots/.last"
 
 # Files on the Vita to delete, one path a line (ux0:..., ur0:...), listed in
@@ -76,6 +115,9 @@ fi
 echo "$count new screenshot(s) in build/screenshots (deleted from the Vita)"
 
 # The panel's centring, measured on each new screenshot that shows it.
-if [ -n "$new" ]; then
-    python3 "$(dirname "$0")/check_centring.py" $new || echo "A screenshot shows the panel off centre: see above."
-fi
+off=0
+while IFS= read -r png; do
+    python3 "$(dirname "$0")/check_centring.py" "$png" || off=1
+done < "$pngs"
+rm -f "$pngs"
+[ "$off" = 0 ] || echo "A screenshot shows the panel off centre: see above."

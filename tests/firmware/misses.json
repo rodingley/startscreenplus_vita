@@ -12,8 +12,8 @@
     "name": "A SceSysmodule NID typed wrong (a sample, 3 Dec 2026): SceSysmodule is one of the kernel modules bundled inside os0's bootimage, which the check couldn't read at first and called not unpacked; it must find the module on every firmware and say the NID isn't there",
     "swap_back": [
       [
-        "NetFn g_sysLoad = {\"SceSysmodule\", 0x03FCF19D, 0x79A0160A, 0};",
-        "NetFn g_sysLoad = {\"SceSysmodule\", 0x03FCF19D, 0x79A016A0, 0};"
+        "SonyFn g_export = {\"SceMusicExport\", 0xF2E30EED, 0x08000579, 0};",
+        "SonyFn g_export = {\"SceMusicExport\", 0xF2E30EED, 0x08000579, 0};\nSonyFn g_sysLoad = {\"SceSysmodule\", 0x03FCF19D, 0x79A016A0, 0};"
       ]
     ],
     "must_say": [
@@ -46,6 +46,99 @@
       "3.65: plugin import 0x68D6C3FF/0x16D7C7CA (SceLibSsl)",
       "3.67: plugin import 0x68D6C3FF/0x16D7C7CA (SceLibSsl)",
       "3.68: plugin import 0x68D6C3FF/0x16D7C7CA (SceLibSsl)"
+    ]
+  },
+  {
+    "name": "A wrong row in kNotifyFw (a sample, 26 Dec 2026): 3.74's row factory Create given 3.65's offset; each column of a SceShell offset table must be its function on that firmware",
+    "swap_back": [
+      [
+        "{0x51CB6207, 0x23F6CA, 0x23FAA2, 0x429B40, 0x17D448, 0x17C0A4, 0x17DCDC},  // 3.74",
+        "{0x51CB6207, 0x23F6CA, 0x23FAA2, 0x429B20, 0x17D448, 0x17C0A4, 0x17DCDC},  // 3.74"
+      ]
+    ],
+    "must_say": [
+      "3.74: SceShell kNotifyFw column 3 says 0x429B20, function at 0x429B40"
+    ]
+  },
+  {
+    "name": "A wrong byte in kCapPatch (a sample, 26 Dec 2026): Sony's movs r2, #2 typed as #3; the bytes the plugin checks before patching must be Sony's on every firmware",
+    "swap_back": [
+      [
+        "{0, 0x23E, 2, {0x02, 0x22}, {0x3F, 0x22}}",
+        "{0, 0x23E, 2, {0x03, 0x22}, {0x3F, 0x22}}"
+      ]
+    ],
+    "must_say": [
+      "3.60: SceShell kCapPatch row 4 (column 1 +0x23E): Sony's bytes 0222, the table says 0322",
+      "3.61: SceShell kCapPatch row 4 (column 1 +0x23E): Sony's bytes 0222, the table says 0322",
+      "3.63: SceShell kCapPatch row 4 (column 1 +0x23E): Sony's bytes 0222, the table says 0322",
+      "3.65: SceShell kCapPatch row 4 (column 1 +0x23E): Sony's bytes 0222, the table says 0322",
+      "3.67: SceShell kCapPatch row 4 (column 1 +0x23E): Sony's bytes 0222, the table says 0322",
+      "3.68: SceShell kCapPatch row 4 (column 1 +0x23E): Sony's bytes 0222, the table says 0322",
+      "3.69: SceShell kCapPatch row 4 (column 1 +0x23E): Sony's bytes 0222, the table says 0322",
+      "3.70: SceShell kCapPatch row 4 (column 1 +0x23E): Sony's bytes 0222, the table says 0322",
+      "3.71: SceShell kCapPatch row 4 (column 1 +0x23E): Sony's bytes 0222, the table says 0322",
+      "3.72: SceShell kCapPatch row 4 (column 1 +0x23E): Sony's bytes 0222, the table says 0322",
+      "3.73: SceShell kCapPatch row 4 (column 1 +0x23E): Sony's bytes 0222, the table says 0322",
+      "3.74: SceShell kCapPatch row 4 (column 1 +0x23E): Sony's bytes 0222, the table says 0322"
+    ]
+  },
+  {
+    "name": "kPeelFw with 3.60's store offset on 3.74 (a sample, 26 Dec 2026): where the start screen setup keeps its page turn must be found at that offset on every firmware",
+    "swap_back": [
+      [
+        "{0x51CB6207, 0x23B9CC},  // 3.74",
+        "{0x51CB6207, 0x23B930},  // 3.74"
+      ]
+    ],
+    "must_say": [
+      "3.74: SceShell kPeelFw column 1 says 0x23B930, function at 0x23B9CC"
+    ]
+  },
+  {
+    "name": "A wrong offset into Sony's memory (a sample, 26 Dec 2026): the theme's notification background read 4 further on, at the border's colour; each offset the code uses must be the one in Sony's own instruction, on every firmware (offsets.json)",
+    "swap_back": [
+      [
+        "(const uint8_t*)(theme + 0x340)",
+        "(const uint8_t*)(theme + 0x344)"
+      ]
+    ],
+    "must_say": [
+      "3.60: theme: the notifications' background: the code says 0x344, Sony's (SceShell 0x42987E) 0x340",
+      "3.61: theme: the notifications' background: the code says 0x344, Sony's (SceShell 0x42987E) 0x340",
+      "3.63: theme: the notifications' background: the code says 0x344, Sony's (SceShell 0x42991E) 0x340",
+      "3.65: theme: the notifications' background: the code says 0x344, Sony's (SceShell 0x429CC6) 0x340",
+      "3.67: theme: the notifications' background: the code says 0x344, Sony's (SceShell 0x429CC6) 0x340",
+      "3.68: theme: the notifications' background: the code says 0x344, Sony's (SceShell 0x429CC6) 0x340",
+      "3.69: theme: the notifications' background: the code says 0x344, Sony's (SceShell 0x429CE6) 0x340",
+      "3.70: theme: the notifications' background: the code says 0x344, Sony's (SceShell 0x429CE6) 0x340",
+      "3.71: theme: the notifications' background: the code says 0x344, Sony's (SceShell 0x429CE6) 0x340",
+      "3.72: theme: the notifications' background: the code says 0x344, Sony's (SceShell 0x429CE6) 0x340",
+      "3.73: theme: the notifications' background: the code says 0x344, Sony's (SceShell 0x429CE6) 0x340",
+      "3.74: theme: the notifications' background: the code says 0x344, Sony's (SceShell 0x429CE6) 0x340"
+    ]
+  },
+  {
+    "name": "The rows' cut set in another word of the list (a sample, 26 Dec 2026): PAF cuts a list to the pixel by its word at 0x190; 4 further on are its own flags",
+    "swap_back": [
+      [
+        "how = *(uint32_t*)(l + 0x190)",
+        "how = *(uint32_t*)(l + 0x194)"
+      ]
+    ],
+    "must_say": [
+      "3.60: widget: how it is cut at its edges (PAF starting to draw it): the code says 0x194, Sony's (ScePaf 0xE47EC) 0x190",
+      "3.61: widget: how it is cut at its edges (PAF starting to draw it): the code says 0x194, Sony's (ScePaf 0xE47EC) 0x190",
+      "3.63: widget: how it is cut at its edges (PAF starting to draw it): the code says 0x194, Sony's (ScePaf 0xE47EC) 0x190",
+      "3.65: widget: how it is cut at its edges (PAF starting to draw it): the code says 0x194, Sony's (ScePaf 0xE47EC) 0x190",
+      "3.67: widget: how it is cut at its edges (PAF starting to draw it): the code says 0x194, Sony's (ScePaf 0xE47EC) 0x190",
+      "3.68: widget: how it is cut at its edges (PAF starting to draw it): the code says 0x194, Sony's (ScePaf 0xE47EC) 0x190",
+      "3.69: widget: how it is cut at its edges (PAF starting to draw it): the code says 0x194, Sony's (ScePaf 0xE47EC) 0x190",
+      "3.70: widget: how it is cut at its edges (PAF starting to draw it): the code says 0x194, Sony's (ScePaf 0xE47EC) 0x190",
+      "3.71: widget: how it is cut at its edges (PAF starting to draw it): the code says 0x194, Sony's (ScePaf 0xE47EC) 0x190",
+      "3.72: widget: how it is cut at its edges (PAF starting to draw it): the code says 0x194, Sony's (ScePaf 0xE47EC) 0x190",
+      "3.73: widget: how it is cut at its edges (PAF starting to draw it): the code says 0x194, Sony's (ScePaf 0xE47EC) 0x190",
+      "3.74: widget: how it is cut at its edges (PAF starting to draw it): the code says 0x194, Sony's (ScePaf 0xE47EC) 0x190"
     ]
   }
 ]

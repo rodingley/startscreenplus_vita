@@ -1,0 +1,5 @@
+*KERNEL
+ux0:tai/storagemgr.skprx
+*main
+ux0:tai/henkaku.suprx
+ux0:tai/startscreenmusic.suprx

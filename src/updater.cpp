@@ -4,8 +4,9 @@
  * Once a boot, two minutes after SceShell's UI starts and only with Wi-Fi
  * connected, the plugin asks GitHub for the newest release of UPDATE_REPO.
  * If its tag is newer than this version, it downloads the plugin from the
- * repository at that tag (release/startscreenmusic.suprx), checks it is a
- * plugin, and puts it where this one was loaded from. The new version loads
+ * repository at that tag (release/StartScreenPlus.suprx), checks it is a
+ * plugin, and puts it where SceShell loads this one from at the next restart
+ * (migrate.cpp: after a move from Start Screen Music's name, the new file). The new version loads
  * on the next restart. Nothing is shown; every failure leaves things as they
  * are.
  *
@@ -28,7 +29,6 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/clib.h>
-#include <psp2/kernel/modulemgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/libssl.h>
 #include <psp2/net/http.h>
@@ -39,6 +39,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 
+#include "migrate.h"
 #include "update_certs.h"
 #include "updater.h"
 
@@ -46,11 +47,11 @@ void logLine(const char* fmt, ...);  // main.cpp
 
 namespace {
 
-#define UPDATE_REPO "rodingley/startscreenmusic_vita"
+#define UPDATE_REPO "rodingley/startscreenplus_vita"
 #define RELEASE_URL "https://api.github.com/repos/" UPDATE_REPO "/releases/latest"
-#define FILE_URL_FMT "https://api.github.com/repos/" UPDATE_REPO "/contents/release/startscreenmusic.suprx?ref=%s"
-#define USER_AGENT "StartScreenMusic/" SSM_VERSION
-#define GUARD_PATH "ur0:tai/startscreenmusic_update.txt"
+#define FILE_URL_FMT "https://api.github.com/repos/" UPDATE_REPO "/contents/release/StartScreenPlus.suprx?ref=%s"
+#define USER_AGENT "StartScreenPlus/" SSM_VERSION
+#define GUARD_PATH "ur0:tai/StartScreenPlus_update.txt"
 
 const unsigned kDelaySeconds = 120;
 const int kWifiTries = 60;  // every 30 seconds: 30 minutes
@@ -115,10 +116,6 @@ NetFn g_sslInfo[] = {
 };
 enum { SSL_GET_ERROR, SSL_SET_CALLBACK, SSL_POOL_STATS, SSL_SUBJECT, SSL_ISSUER, SSL_ENTRY_COUNT, SSL_ENTRY_INFO,
        SSL_FREE_NAME, SSL_INFO_COUNT };
-
-// SceSysmodule, to load the HTTPS library if SceShell hasn't.
-NetFn g_sysLoad = {"SceSysmodule", 0x03FCF19D, 0x79A0160A, 0};    // sceSysmoduleLoadModule
-NetFn g_sysUnload = {"SceSysmodule", 0x03FCF19D, 0x31D87805, 0};  // sceSysmoduleUnloadModule
 
 bool find(NetFn& f) {
     if (!f.fn && (taiGetModuleExportFunc(f.module, f.lib, f.nid, &f.fn) < 0 || !f.fn)) f.fn = 0;
@@ -365,22 +362,6 @@ void writeGuard(const Guard& g) {
     sceIoClose(fd);
 }
 
-// Where this plugin was loaded from (ur0:tai/startscreenmusic.suprx, or
-// wherever config.txt names it).
-bool ownPath(char* out, int cap) {
-    tai_module_info_t ti;
-    sceClibMemset(&ti, 0, sizeof(ti));
-    ti.size = sizeof(ti);
-    if (taiGetModuleInfo("StartScreenMusic", &ti) < 0) return false;
-    SceKernelModuleInfo mi;
-    sceClibMemset(&mi, 0, sizeof(mi));
-    mi.size = sizeof(mi);
-    if (sceKernelGetModuleInfo(ti.modid, &mi) < 0 || !mi.path[0]) return false;
-    sceClibStrncpy(out, mi.path, cap - 1);
-    out[cap - 1] = 0;
-    return true;
-}
-
 // ── The check ───────────────────────────────────────────────────────────────
 uint8_t g_buf[16 * 1024 + 1];
 
@@ -394,6 +375,7 @@ bool download(const char* tag, const char* temp, int& size) {
     if (!get(url, "application/vnd.github.raw+json", r)) return false;
     const SceUID fd = sceIoOpen(temp, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     bool ok = fd >= 0;
+    uint32_t whole = 0;  // its size, as its own header says
     while (ok) {
         const int n = readSome(r, g_buf, sizeof(g_buf) - 1);
         if (n <= 0) {
@@ -403,11 +385,14 @@ bool download(const char* tag, const char* temp, int& size) {
         if (size == 0 && (n < 4 || g_buf[0] != 'S' || g_buf[1] != 'C' || g_buf[2] != 'E' || g_buf[3] != 0)) ok = false;
         else if (size + n > (int)kMaxPlugin) ok = false;
         else ok = sceIoWrite(fd, g_buf, n) == n;
+        for (int i = 0; i < 4; i++)  // (in whatever pieces it comes)
+            if (0x20 + i >= size && 0x20 + i < size + n) ((uint8_t*)&whole)[i] = (uint8_t)g_buf[0x20 + i - size];
         size += n;
     }
-    if (fd >= 0) sceIoClose(fd);
+    if (fd >= 0 && sceIoClose(fd) < 0) ok = false;
     close(r);
-    return ok && size >= (int)kMinPlugin;
+    // One cut short would load no more, this updater with it.
+    return ok && size >= (int)kMinPlugin && (uint32_t)size == whole;
 }
 
 void check(Guard& guard) {
@@ -431,7 +416,7 @@ void check(Guard& guard) {
         return;
     }
     char path[256], temp[260];
-    if (!ownPath(path, sizeof(path))) {
+    if (!nextBootPath(path, sizeof(path))) {
         note("own path not found");
         return;
     }
@@ -469,7 +454,7 @@ void stopNet() {
         CALL(HTTP_TERM, VoidFn)();
     }
     if (g_startedSsl) CALL(SSL_TERM, VoidFn)();
-    if (g_loadedHttps) ((IntFn)g_sysUnload.fn)(SCE_SYSMODULE_HTTPS);
+    if (g_loadedHttps) sceSysmoduleUnloadModule(SCE_SYSMODULE_HTTPS);
 }
 
 int freeKb() {
@@ -503,8 +488,7 @@ int updateThread(SceSize, void*) {
     int missing = findAll();
     if (missing >= 0) {
         // SceShell hasn't loaded the HTTPS library: load it for the check.
-        if (find(g_sysLoad) && find(g_sysUnload) && ((IntFn)g_sysLoad.fn)(SCE_SYSMODULE_HTTPS) >= 0)
-            g_loadedHttps = true;
+        g_loadedHttps = sceSysmoduleLoadModule(SCE_SYSMODULE_HTTPS) >= 0;
         missing = findAll();
     }
     if (missing >= 0) {
@@ -558,6 +542,6 @@ int updateThread(SceSize, void*) {
 }  // namespace
 
 void startUpdateCheck() {
-    const SceUID t = sceKernelCreateThread("StartScreenMusicUpdate", updateThread, 191, 0x8000, 0, 0, NULL);
+    const SceUID t = sceKernelCreateThread("StartScreenPlusUpdate", updateThread, 191, 0x8000, 0, 0, NULL);
     if (t >= 0) sceKernelStartThread(t, 0, NULL);
 }

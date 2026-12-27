@@ -1,0 +1,4 @@
+*!main
+ur0:tai/henkaku.suprx
+*main
+ur0:tai/startscreenmusic.suprx

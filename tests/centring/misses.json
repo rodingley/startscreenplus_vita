@@ -1,12 +1,415 @@
 [
   {
     "file": "1.1-widget-1px-low.png",
-    "must_fail": ["widget gaps down"],
+    "must_fail": [
+      "widget gaps down"
+    ],
     "why": "1.1 to 1.1.3: the widget sat 1 px low in its glass (10 px above it, 8 below)"
   },
   {
     "file": "1.1.4-gaps-8-and-7.png",
-    "must_fail": ["widget gaps across", "widget gaps down", "button gaps"],
+    "must_fail": [
+      "widget gaps across",
+      "widget gaps down",
+      "button gaps"
+    ],
     "why": "1.1.4: the glass 8 px from the widget on the left and top but 7 on the right and bottom, and the buttons 23 px apart on one side of play but 22 on the other"
+  },
+  {
+    "file": "2.0-slot-1px-low.png",
+    "must_fail": [
+      "widget gaps down"
+    ],
+    "why": "Start Screen Plus 2.0's top left slot (glass 386 x 212, the widget at 342 / 504) with the widget 1 px low (10 px above, 8 below); made from the 1.1.5 release picture (glass rim from its top and bottom halves, the widget area-averaged to 342 / 370), 26 Dec 2026, until a Vita screenshot of the 2.0 layout replaces it"
+  },
+  {
+    "file": "2.0-rows-off.png",
+    "must_fail": [
+      "row 1 icon gaps down",
+      "row 1 time",
+      "row 2 words down",
+      "row 3 words end"
+    ],
+    "must_pass": [
+      "row lines apart",
+      "row 1 icon across",
+      "row 1 words down",
+      "row 1 words start",
+      "row 1 words end",
+      "row 2 icon gaps down",
+      "row 2 words end",
+      "row 3 icon gaps down",
+      "row 3 words down",
+      "panels the same height",
+      "lines to the border"
+    ],
+    "why": "Start Screen Plus 2.0's notification rows with the first icon 1 px low, the second row's words 1 px low and the third's running past their right margin (as in the test of 26 Dec 2026, 19:46); made from that Vita screenshot (its icons and words area-averaged to 45.5 / 56 and 64 / 90 and put where src/notify_panel.cpp puts them), until a Vita screenshot of these rows replaces it; each notification made a panel of its own height with its lines to the border (rodi, 27 Dec 2026, 15:42), the rows moved in the picture, until a Vita screenshot has them"
+  },
+  {
+    "file": "2.0-rows-past-the-glass.png",
+    "must_fail": [
+      "nothing past the right",
+      "nothing past the top"
+    ],
+    "must_pass": [
+      "nothing past the bottom"
+    ],
+    "why": "Start Screen Plus 2.0's rows drawn past the notifications' glass (glass to x 431 and from y 40; the words cut at 448 and an icon at 32, the edges of the tiles the Vita cuts a list by), 26 Dec 2026, 19:46:35; cut from that Vita screenshot (its brightness only, the panel's corner of the screen only)"
+  },
+  {
+    "file": "2.0-row-past-the-bottom.png",
+    "must_fail": [
+      "nothing past the right",
+      "nothing past the bottom"
+    ],
+    "must_pass": [
+      "nothing past the top"
+    ],
+    "why": "the same with a row past the glass's bottom (glass to y 251, the row cut at 256), 26 Dec 2026, 19:45:53; cut from that Vita screenshot (its brightness only, the panel's corner of the screen only)"
+  },
+  {
+    "file": "2.0-times-off.png",
+    "must_fail": [
+      "row 2 time down",
+      "row 1 time to the bar"
+    ],
+    "must_pass": [
+      "row 1 time end",
+      "row 1 words down",
+      "row 3 time end",
+      "row 3 words end"
+    ],
+    "why": "Start Screen Plus 2.0's times on the rows with the second one 2 px low and the scroll bar where it was until they came, 1 px from them (9 from the side; 6 now, 4 px clear); made from the Vita screenshots of 26 Dec 2026, 23:06:53 (the rows) and 22:11:41 (the bar), their brightness and the panel's corner only, the times drawn in with another font all of them about 4 px too low (guessed before a Vita screenshot had them: the check's places come from the home screen's own panel since 27 Dec 2026); each notification made a panel of its own height with its lines to the border (rodi, 27 Dec 2026, 15:42), the rows moved in the picture, until a Vita screenshot has them"
+  },
+  {
+    "file": "2.0-times.png",
+    "must_fail": [],
+    "must_pass": [
+      "row lines apart",
+      "row 1 icon gaps down",
+      "row 1 icon across",
+      "row 1 time end",
+      "row 1 time over the row's end",
+      "row 1 words down",
+      "row 1 words start",
+      "row 1 words end",
+      "row 2 icon gaps down",
+      "row 2 icon across",
+      "row 2 time end",
+      "row 2 time over the row's end",
+      "row 2 words down",
+      "row 2 words start",
+      "row 2 words end",
+      "row 3 icon gaps down",
+      "row 3 icon across",
+      "row 3 time end",
+      "row 3 time over the row's end",
+      "row 3 words down",
+      "row 3 words start",
+      "row 3 words end",
+      "row 1 time down",
+      "row 1 time under the words",
+      "row 2 time down",
+      "row 2 time under the words",
+      "row 3 time down",
+      "row 3 time under the words",
+      "panels the same height",
+      "lines to the border"
+    ],
+    "why": "not a miss: the real rows with their times, right on every count, so the check may never call them off; from the Vita screenshot of 27 Dec 2026, 00:43:49 (its brightness only, the panel's corner of the screen only). The home screen's own rows (00:48:12), shrunk to 64 / 90 and measured the same way, read the same: the words 0.0 off, the time -0.2; each notification made a panel of its own height with its lines to the border (rodi, 27 Dec 2026, 15:42), the rows moved in the picture, until a Vita screenshot has them"
+  },
+  {
+    "file": "2.0-times-1px-low.png",
+    "must_fail": [
+      "row 1 time down",
+      "row 1 time under the words",
+      "row 2 time down",
+      "row 2 time under the words",
+      "row 3 time down",
+      "row 3 time under the words"
+    ],
+    "must_pass": [
+      "row lines apart",
+      "row 1 icon gaps down",
+      "row 1 icon across",
+      "row 1 time end",
+      "row 1 time over the row's end",
+      "row 1 words down",
+      "row 1 words start",
+      "row 1 words end",
+      "row 2 icon gaps down",
+      "row 2 icon across",
+      "row 2 time end",
+      "row 2 time over the row's end",
+      "row 2 words down",
+      "row 2 words start",
+      "row 2 words end",
+      "row 3 icon gaps down",
+      "row 3 icon across",
+      "row 3 time end",
+      "row 3 time over the row's end",
+      "row 3 words down",
+      "row 3 words start",
+      "row 3 words end",
+      "panels the same height",
+      "lines to the border"
+    ],
+    "why": "the same picture with the times moved 1 px down, as kTimeY = -80 - 1 / kRowScale would draw them; each notification made a panel of its own height with its lines to the border (rodi, 27 Dec 2026, 15:42), the rows moved in the picture, until a Vita screenshot has them"
+  },
+  {
+    "file": "2.0-modes.png",
+    "must_fail": [],
+    "must_pass": [
+      "widget gaps across",
+      "widget gaps down",
+      "button gaps",
+      "shuffle on the cover's line",
+      "repeat on the speaker's line",
+      "gaps between the five",
+      "the 1 inside the content",
+      "shuffle on the arrows' line",
+      "repeat on the arrows' line",
+      "play from the bar's middle"
+    ],
+    "why": "not a miss: shuffle (on) and repeat (one) on the music panel where main.cpp puts them, so the check may never call them off; the Vita screenshot of 27 Dec 2026, 11:37:00, with the three buttons moved to their places and Sony's two pictures drawn in as the Vita draws them, until a Vita screenshot has them (its brightness only, the panel's corner of the screen only)"
+  },
+  {
+    "file": "2.0-modes-off.png",
+    "must_fail": [],
+    "must_pass": [
+      "widget gaps across",
+      "widget gaps down",
+      "button gaps",
+      "shuffle on the cover's line",
+      "repeat on the speaker's line",
+      "gaps between the five",
+      "the 1 inside the content",
+      "shuffle on the arrows' line",
+      "repeat on the arrows' line",
+      "play from the bar's middle"
+    ],
+    "why": "not a miss: the same with both off, dimmed"
+  },
+  {
+    "file": "2.0-modes-25-apart.png",
+    "must_fail": [
+      "shuffle on the cover's line",
+      "repeat on the speaker's line",
+      "play from the bar's middle"
+    ],
+    "must_pass": [
+      "widget gaps across",
+      "widget gaps down",
+      "button gaps",
+      "gaps between the five",
+      "the 1 inside the content",
+      "shuffle on the arrows' line",
+      "repeat on the arrows' line"
+    ],
+    "why": "the row as it was first drawn, 25 px between the five and the three where they were in Sony's row: shuffle began 5 px left of the cover and repeat ended 3 px right of the speaker (rodi, 27 Dec 2026)"
+  },
+  {
+    "file": "2.0-modes-1px-in.png",
+    "must_fail": [
+      "shuffle on the cover's line",
+      "repeat on the speaker's line",
+      "gaps between the five"
+    ],
+    "must_pass": [
+      "widget gaps across",
+      "widget gaps down",
+      "button gaps",
+      "the 1 inside the content",
+      "shuffle on the arrows' line",
+      "repeat on the arrows' line",
+      "play from the bar's middle"
+    ],
+    "why": "shuffle and repeat 1 px nearer the others: 22, 23, 23, 22 px between the five"
+  },
+  {
+    "file": "2.0-modes-1px-low.png",
+    "must_fail": [
+      "shuffle on the arrows' line",
+      "repeat on the arrows' line"
+    ],
+    "must_pass": [
+      "widget gaps across",
+      "widget gaps down",
+      "button gaps",
+      "shuffle on the cover's line",
+      "repeat on the speaker's line",
+      "gaps between the five",
+      "the 1 inside the content",
+      "play from the bar's middle"
+    ],
+    "why": "both 1 px low"
+  },
+  {
+    "file": "2.0-modes-1-past.png",
+    "must_fail": [
+      "repeat on the speaker's line",
+      "gaps between the five",
+      "the 1 inside the content"
+    ],
+    "must_pass": [
+      "widget gaps across",
+      "widget gaps down",
+      "button gaps",
+      "shuffle on the cover's line",
+      "shuffle on the arrows' line",
+      "repeat on the arrows' line",
+      "play from the bar's middle"
+    ],
+    "why": "repeat 11 px right: its 1 past the content's edge"
+  },
+  {
+    "file": "2.0-music-first.png",
+    "must_fail": [],
+    "must_pass": [
+      "row lines apart",
+      "row 1 icon gaps down",
+      "row 1 icon across",
+      "row 1 time end",
+      "row 1 time over the row's end",
+      "row 1 words down",
+      "row 1 words start",
+      "row 1 words end",
+      "row 2 icon gaps down",
+      "row 2 icon across",
+      "row 2 time end",
+      "row 2 time over the row's end",
+      "row 2 words down",
+      "row 2 words start",
+      "row 2 words end",
+      "row 3 icon gaps down",
+      "row 3 icon across",
+      "row 3 time end",
+      "row 3 time over the row's end",
+      "row 3 words down",
+      "row 3 words start",
+      "row 3 words end",
+      "row 1 time down",
+      "row 1 time under the words",
+      "row 2 time down",
+      "row 2 time under the words",
+      "row 3 time down",
+      "row 3 time under the words",
+      "widget gaps across",
+      "widget gaps down",
+      "button gaps",
+      "shuffle on the cover's line",
+      "repeat on the speaker's line",
+      "gaps between the five",
+      "the 1 inside the content",
+      "shuffle on the arrows' line",
+      "repeat on the arrows' line",
+      "play from the bar's middle",
+      "panels the same height",
+      "lines to the border"
+    ],
+    "why": "not a miss: Primary Panel set to Music, the music on the left and the notifications on the right; the panels of 2.0-times.png and 2.0-modes.png put in their places there, until a Vita screenshot has them; each notification made a panel of its own height with its lines to the border (rodi, 27 Dec 2026, 15:42), the rows moved in the picture, until a Vita screenshot has them"
+  },
+  {
+    "file": "2.0-clock-top-left.png",
+    "must_fail": [],
+    "must_pass": [
+      "row lines apart",
+      "row 1 icon gaps down",
+      "row 1 icon across",
+      "row 1 time end",
+      "row 1 time over the row's end",
+      "row 1 words down",
+      "row 1 words start",
+      "row 1 words end",
+      "row 2 icon gaps down",
+      "row 2 icon across",
+      "row 2 time end",
+      "row 2 time over the row's end",
+      "row 2 words down",
+      "row 2 words start",
+      "row 2 words end",
+      "row 3 icon gaps down",
+      "row 3 icon across",
+      "row 3 time end",
+      "row 3 time over the row's end",
+      "row 3 words down",
+      "row 3 words start",
+      "row 3 words end",
+      "row 1 time down",
+      "row 1 time under the words",
+      "row 2 time down",
+      "row 2 time under the words",
+      "row 3 time down",
+      "row 3 time under the words",
+      "widget gaps across",
+      "widget gaps down",
+      "button gaps",
+      "shuffle on the cover's line",
+      "repeat on the speaker's line",
+      "gaps between the five",
+      "the 1 inside the content",
+      "shuffle on the arrows' line",
+      "repeat on the arrows' line",
+      "play from the bar's middle",
+      "panels the same height",
+      "lines to the border"
+    ],
+    "why": "not a miss: a theme with its clock top left, both panels in the bottom row; the panels of 2.0-times.png and 2.0-modes.png put in their places there, until a Vita screenshot has them; each notification made a panel of its own height with its lines to the border (rodi, 27 Dec 2026, 15:42), the rows moved in the picture, until a Vita screenshot has them"
+  },
+  {
+    "file": "2.0-clock-top-left-music-first.png",
+    "must_fail": [],
+    "must_pass": [
+      "row lines apart",
+      "row 1 icon gaps down",
+      "row 1 icon across",
+      "row 1 time end",
+      "row 1 time over the row's end",
+      "row 1 words down",
+      "row 1 words start",
+      "row 1 words end",
+      "row 2 icon gaps down",
+      "row 2 icon across",
+      "row 2 time end",
+      "row 2 time over the row's end",
+      "row 2 words down",
+      "row 2 words start",
+      "row 2 words end",
+      "row 3 icon gaps down",
+      "row 3 icon across",
+      "row 3 time end",
+      "row 3 time over the row's end",
+      "row 3 words down",
+      "row 3 words start",
+      "row 3 words end",
+      "row 1 time down",
+      "row 1 time under the words",
+      "row 2 time down",
+      "row 2 time under the words",
+      "row 3 time down",
+      "row 3 time under the words",
+      "widget gaps across",
+      "widget gaps down",
+      "button gaps",
+      "shuffle on the cover's line",
+      "repeat on the speaker's line",
+      "gaps between the five",
+      "the 1 inside the content",
+      "shuffle on the arrows' line",
+      "repeat on the arrows' line",
+      "play from the bar's middle",
+      "panels the same height",
+      "lines to the border"
+    ],
+    "why": "not a miss: the same with Primary Panel set to Music; the panels of 2.0-times.png and 2.0-modes.png put in their places there, until a Vita screenshot has them; each notification made a panel of its own height with its lines to the border (rodi, 27 Dec 2026, 15:42), the rows moved in the picture, until a Vita screenshot has them"
+  },
+  {
+    "file": "2.0-rows-8-in.png",
+    "must_fail": [
+      "row lines apart",
+      "panels the same height",
+      "lines to the border"
+    ],
+    "why": "the rows as they were until 27 Dec 2026, 15:42: the lines 6 px short of the border on both sides, and the notifications 70, 64 and 70 high from line to line (rodi: \"think of it as 3 panels combined\"); the Vita screenshot of 27 Dec 2026, 00:43:49 (its brightness only, the panel's corner of the screen only)"
   }
 ]
