@@ -89,7 +89,7 @@ static const char* walk(unsigned seed, bool asItWas) {
 static const char* box(unsigned seed, int* small) {
     srand(seed);
     int home = PICTURE_ASKED, package = PICTURE_ASKED, worn = -1,  again = rand() % 3;  // worn: 0 the picture itself, 1 the small one
-    bool named = false, hasSmall = rand() % 2, hasHome = rand() % 4;
+    bool named = false, hasSmall = rand() % 2, hasHome = rand() % 4, shrinks = rand() % 4;
     for (int i = 0; i < 400; i++) {
         switch (rand() % 3) {
             case 0:  // the thread
@@ -99,11 +99,13 @@ static const char* box(unsigned seed, int* small) {
                     named = true;
                     package = hasSmall ? PICTURE_MADE : PICTURE_NOT_MADE;
                 } else if (home == PICTURE_ASKED && nameKnown(package)) {
+                    // (without a small one, this one is made small, told first)
+                    if (package == PICTURE_NOT_MADE && hasHome && shrinks) package = PICTURE_MADE;
                     home = hasHome ? PICTURE_MADE : PICTURE_NOT_MADE;
                 }
                 break;
             case 1: {  // the first page
-                const bool one = boxOfPackage(WALLPAPER_HOME, package);
+                const bool one = boxOfSmall(WALLPAPER_HOME, package);
                 const int is = one ? package : home;
                 if (nameKnown(package) && !named) return "the name is there before it is told";
                 if (is != PICTURE_MADE) worn = -1;
@@ -124,7 +126,7 @@ static const char* box(unsigned seed, int* small) {
     }
     if (homeAsked(home, package) || home == PICTURE_LEAVING || again) return NULL;  // still at it
     *small += worn == 1;
-    if (worn != (hasSmall ? 1 : hasHome ? 0 : -1)) return "the theme's small picture, or else the picture itself";
+    if (worn != (hasSmall || (hasHome && shrinks) ? 1 : hasHome ? 0 : -1)) return "the theme's small picture, or else the picture itself";
     return NULL;
 }
 
@@ -146,9 +148,10 @@ int main() {
         was += walk(i, true) != NULL;
     }
     want(was > 19000, "the page as it was is caught", was);
-    want(!boxOfPackage(WALLPAPER_DEFAULT, PICTURE_MADE) && !boxOfPackage(WALLPAPER_OWN, PICTURE_MADE), "only the home screen's box");
-    want(boxOfPackage(WALLPAPER_HOME, PICTURE_ASKED) && boxOfPackage(WALLPAPER_HOME, PICTURE_MADE) && !boxOfPackage(WALLPAPER_HOME, PICTURE_NOT_MADE),
-         "it waits for the small picture, and has the picture itself only without one");
+    want(!boxOfSmall(WALLPAPER_OWN, PICTURE_MADE), "the photo's box has the photo");
+    for (int w : {(int)WALLPAPER_HOME, (int)WALLPAPER_DEFAULT})
+        want(boxOfSmall(w, PICTURE_ASKED) && boxOfSmall(w, PICTURE_MADE) && !boxOfSmall(w, PICTURE_NOT_MADE),
+             "the others wait for their small picture, and have the picture itself only without one", w);
     int small = 0;
     for (int i = 0; i < 20000; i++) {
         const char* wrong = box(i, &small);

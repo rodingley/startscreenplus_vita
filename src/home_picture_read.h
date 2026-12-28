@@ -25,6 +25,7 @@ struct HomePage {
 // Working memory for each.
 const uint32_t kHomeDbWork = 16384;
 const uint32_t kHomeMakeWork = 0x26000;  // 152 KB
+const uint32_t kHomeConvertWork = 0x74000;  // 464 KB
 const uint32_t kHomeWaveWork = 0x38000;  // 224 KB
 
 // app.db's row for a home page (SQLite's own file format, read only):
@@ -39,7 +40,12 @@ const uint32_t kHomeFileSize = 16 + 1024 + 960 * 544 + 16 + 1024 + 480 * 272;
 // Every row calls idle (may be NULL); under 0 from it stops the work.
 // 0, or under 0: -1 can't be read, -2 not a picture this reads, -3 damaged,
 // -4 can't be written, -5 stopped.
+// A picture that has its own 256 colours and size, as a theme's does, goes in as it is.
+// For any other it's kHomeConvert, with nothing written: homeConvert makes that one, by
+// the converter of a picked photo (picture_p8.h).
+const int kHomeConvert = 1;
 int homeMake(const HomeFile& in, const HomePage& page, const HomeOut& out, uint8_t* work, int (*idle)(void*), void* arg);
+int homeConvert(const HomeFile& in, const HomePage& page, const HomeOut& out, uint8_t* work, int (*idle)(void*), void* arg);
 // The same file of one of Sony's waves (home_wave.h): -2 for one it doesn't know.
 int homeMakeWave(int wave, const HomeOut& out, uint8_t* work, int (*idle)(void*), void* arg);
 
@@ -53,23 +59,30 @@ int homeMakeWave(int wave, const HomeOut& out, uint8_t* work, int (*idle)(void*)
 int homeReadTitle(const HomeFile& db, const char* picture, int language, uint8_t* work, uint16_t* title, int room, char* package = 0,
                   int packageRoom = 0);
 
-// Small pictures, for the settings page (picture_page.cpp): 256 colours (R, G,
-// B, A), then a byte a pixel, top row first. 0, or under 0 as above.
-const uint32_t kSmallRoom = 1024 + 480 * 272;  // room for any of them
+// Small pictures, for the settings page (picture_page.cpp): R, G, B, A for each pixel, top
+// row first, a row a multiple of eight pixels (the GPU's). 0, or under 0 as above.
 struct SmallSize {
     int w, h;
 };
-// Read as they are: a wallpaper file's own small copy, and a texture (id) in
-// one of Sony's resource files (size bytes, all of it in the working memory).
-int smallCopy(const HomeFile& file, uint8_t* out, SmallSize* is);
+// First, read as it is, a texture (id) in one of Sony's resource files (size bytes, all of
+// it in the working memory): 256 colours, then a byte a pixel.
+const uint32_t kSmallRoom = 1024 + 480 * 272;
 int smallTexture(const HomeFile& rco, uint32_t size, uint32_t id, uint8_t* out, SmallSize* is, uint8_t* work);
 // And one of those textures, unpacked already (a GIM, n bytes), into room bytes.
 int smallGim(const uint8_t* gim, uint32_t n, uint8_t* out, uint32_t room, SmallSize* is);
-// Made, at the size Sony's Start Screen pages show them largest: of a picture
-// file (PNG or DDS; the middle of it, in this shape), and of one of Sony's waves.
+// Made, all of them alike, at the size Sony's Start Screen pages show them largest or
+// smaller: the middle of a picture file (PNG or DDS), in this shape.
+// bar: as it is behind the status bar's black, for the home screen's.
 const int kThumbW = 360, kThumbH = 204;
-const uint32_t kThumbSize = 1024 + kThumbW * kThumbH;
+const uint32_t kThumbSize = kThumbW * kThumbH * 4;
 const uint32_t kThumbWork = 0x118000;  // 1120 KB of working memory
-// (to: another size, no larger. Its rows are a multiple of eight bytes, as the GPU's.)
-int thumbImage(const HomeFile& file, uint8_t* out, uint8_t* work, int (*idle)(void*), void* arg, SmallSize to = {kThumbW, kThumbH});
+int thumbImage(const HomeFile& file, uint8_t* out, uint8_t* work, int (*idle)(void*), void* arg, SmallSize to = {kThumbW, kThumbH}, bool bar = false);
+// Of a wallpaper's file, as Sony's page shows a photo: its middle, in the screen's shape.
+// (Not its own small copy: that is half the peel's.)
+int thumbPhoto(const HomeFile& file, uint8_t* out, uint8_t* work, int (*idle)(void*), void* arg, SmallSize to, bool bar = false);
+// Of one already in memory, is big (palette: one of smallTexture's); out can be made itself.
+int thumbSmaller(const uint8_t* made, SmallSize is, bool palette, uint8_t* out, uint8_t* work, int (*idle)(void*), void* arg, SmallSize to);
+// Of one of Sony's textures, as smallTexture finds it (out: kThumbSize bytes): at its own
+// size when it is smaller than the box (Sony's blue is 120 x 68), which PAF then fills.
+int thumbTexture(const HomeFile& rco, uint32_t size, uint32_t id, uint8_t* out, SmallSize* is, uint8_t* work, int (*idle)(void*), void* arg);
 int thumbWave(int wave, uint8_t* out, uint8_t* work, int (*idle)(void*), void* arg);

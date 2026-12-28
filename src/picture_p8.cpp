@@ -44,6 +44,7 @@ struct Work {
     int lineIs[kTaps];         // which rows they are
     uint32_t row[2][kW];       // the screen's last two rows
     int16_t error[(kW + 2) * 3], smallError[(kW + 2) * 3];
+    uint8_t made[kW];  // a row in the 256 colours
 };
 static_assert(sizeof(Work) <= (unsigned)kPictureWork, "kPictureWork is too small");
 
@@ -177,7 +178,7 @@ void readRow(Work* w, const Reader& r, int y, uint32_t* out) {
     }
 }
 
-bool openReader(const RgbaPicture& in, Reader& r) {
+bool openReader(const RgbaPicture& in, Reader& r, bool whole) {
     // 16.16 positions hold up to 32767.
     if (!in.pixels || in.width < 1 || in.height < 1 || in.width > 16384 || in.height > 16384) return false;
     if (in.pitch < in.width * 4 || (in.pitch & 3)) return false;
@@ -195,8 +196,18 @@ bool openReader(const RgbaPicture& in, Reader& r) {
         cropW = cropH * kW / kH;
     else
         cropH = cropW * kH / kW;
+    int64_t fromY = (tall - cropH) / 2;
+    if (whole) {
+        cropW = wide;
+        cropH = tall;
+        fromY = 0;
+    } else if (themeShape(upW, upH)) {  // (what is above its first row is that row again: taps)
+        cropW = wide;
+        fromY = -tall * kPictureBar / (kH - kPictureBar);
+        cropH = tall - fromY;
+    }
     r.x = way(upW, (wide - cropW) / 2, cropW, kW, turned ? down : across);
-    r.y = way(upH, (tall - cropH) / 2, cropH, kH, turned ? across : down);
+    r.y = way(upH, fromY, cropH, kH, turned ? across : down);
     // A picture with no alpha may come with zeros there.
     uint32_t all = 0xFFFFFFFF, any = 0;
     for (int y = 0; y < in.height && (!(any >> 24) || all >> 24 == 255); y++) {
@@ -215,12 +226,20 @@ bool openReader(const RgbaPicture& in, Reader& r) {
     return true;
 }
 
+// Where the rows come from, and whether they still do.
+struct Rows {
+    const PictureRows& from;
+    bool going;
+    void read(int y, uint32_t* rgb) { going = going && from.read(from.ctx, y, rgb); }
+    void write(uint32_t at, const void* p, uint32_t n) { going = going && from.write(from.ctx, at, p, n); }
+};
+
 // How often each colour is there, from every other screen pixel of every
 // other row.
-void countColours(Work* w, const Reader& r) {
+void countColours(Work* w, Rows& r) {
     for (int i = 0; i < kBins; i++) w->count[i] = 0;
-    for (int y = 0; y < kH; y += 2) {
-        readRow(w, r, y, w->row[0]);
+    for (int y = 0; y < kH && r.going; y += 2) {
+        r.read(y, w->row[0]);
         for (int x = y >> 1 & 1; x < kW; x += 2) {
             const uint32_t p = w->row[0][x];
             w->count[(p >> 3 & 31) << 10 | (p >> 11 & 31) << 5 | (p >> 19 & 31)]++;
@@ -404,11 +423,11 @@ struct Seen {
 // the ones with many pixels, far apart, are made two, until all 256 are used.
 const int kRefine = 12;  // times through every fourth pixel of every fourth row
 
-void refine(Work* w, const Reader& r, uint8_t* palette, int n) {
+void refine(Work* w, Rows& r, uint8_t* palette, int n) {
     Group* const group = w->group;
     Seen seen = {w->seen};
     int settled = 0;  // times through with nothing left to split
-    for (int pass = 0; pass < kRefine && settled < 3; pass++) {
+    for (int pass = 0; pass < kRefine && settled < 3 && r.going; pass++) {
         sortByGreen((uint32_t*)palette, n);
         seen.forget();
         for (int i = 0; i < n; i++) {
@@ -421,7 +440,7 @@ void refine(Work* w, const Reader& r, uint8_t* palette, int n) {
             }
         }
         for (int y = pass & 3; y < kH; y += 4) {
-            readRow(w, r, y, w->row[0]);
+            r.read(y, w->row[0]);
             for (int x = ((y >> 2) + pass) & 3; x < kW; x += 4) {
                 const uint32_t p = w->row[0][x];
                 const uint8_t c[3] = {(uint8_t)p, (uint8_t)(p >> 8), (uint8_t)(p >> 16)};
@@ -476,7 +495,7 @@ void refine(Work* w, const Reader& r, uint8_t* palette, int n) {
 }
 
 // True when there were fewer colours than places, and refine filled them.
-bool makePalette(Work* w, const Reader& r, uint8_t* palette) {
+bool makePalette(Work* w, Rows& r, uint8_t* palette) {
     const uint32_t* const count = w->count;
     Box box[256 - kEdges];
     for (int i = 0; i < 3; i++) {
@@ -566,19 +585,28 @@ void ditherRow(uint16_t* table, Seen* seen, const uint8_t* palette, const uint32
     for (int i = 0; i < 3; i++) e[i - dir * 3] = (int16_t)behind[i];
 }
 
-void startRecord(uint8_t* out, int width, int height, const uint8_t* palette) {
-    OwnPictureHeader* h = (OwnPictureHeader*)out;
-    h->magic[0] = 'S';
-    h->magic[1] = 'S';
-    h->magic[2] = 'P';
-    h->magic[3] = 'W';
-    h->version = 1;
-    h->width = (uint16_t)width;
-    h->height = (uint16_t)height;
-    h->stride = (uint32_t)width;
-    if (palette != out + 16)
-        for (int i = 0; i < 1024; i++) out[16 + i] = palette[i];
+void writeHead(Rows& r, uint32_t at, int width, int height, const uint8_t* palette, int shown) {
+    const OwnPictureHeader h = {{'S', 'S', 'P', 'W'}, 1, (uint16_t)shown, (uint16_t)width, (uint16_t)height, (uint32_t)width};
+    r.write(at, &h, sizeof(h));
+    r.write(at + sizeof(h), palette, 1024);
 }
+
+// A picture in memory, into memory.
+struct InMemory {
+    Work* w;
+    Reader r;
+    uint8_t* out;
+    static bool read(void* c, int y, uint32_t* rgb) {
+        InMemory& m = *(InMemory*)c;
+        readRow(m.w, m.r, y, rgb);
+        return true;
+    }
+    static bool write(void* c, uint32_t at, const void* from, uint32_t n) {
+        uint8_t* const to = ((InMemory*)c)->out + at;
+        for (uint32_t i = 0; i < n; i++) to[i] = ((const uint8_t*)from)[i];
+        return true;
+    }
+};
 
 }  // namespace
 
@@ -605,19 +633,28 @@ bool ownPictureSmallerSize(int width, int height, int* w, int* h) {
     return true;
 }
 
-bool makeOwnPicture(const RgbaPicture& in, uint8_t* out, void* work) {
-    Work* w = (Work*)work;
-    Reader r;
-    if (!openReader(in, r)) return false;
+bool makeOwnPicture(const RgbaPicture& in, uint8_t* out, void* work, int shown) {
+    InMemory m;
+    m.w = (Work*)work;
+    m.out = out;
+    if (!openReader(in, m.r, shown != 0)) return false;
     for (int x = 0; x < kW; x++) {
-        taps(r.x, x, w->across[x]);
-        w->across[x].at *= r.x.next;
+        taps(m.r.x, x, m.w->across[x]);
+        m.w->across[x].at *= m.r.x.next;
     }
-    for (int i = 0; i < kTaps; i++) w->lineIs[i] = -1;
-    for (int i = 0; i < (kW + 2) * 3; i++) w->error[i] = w->smallError[i] = 0;
+    for (int i = 0; i < kTaps; i++) m.w->lineIs[i] = -1;
+    const PictureRows rows = {InMemory::read, InMemory::write, &m};
+    return makePicture(rows, work, shown);
+}
 
+bool makePicture(const PictureRows& from, void* work, int shown) {
+    Work* w = (Work*)work;
+    Rows r = {from, true};
+    for (int i = 0; i < (kW + 2) * 3; i++) w->error[i] = w->smallError[i] = 0;
     countColours(w, r);
-    uint8_t* palette = out + 16;
+    if (!r.going) return false;
+    uint32_t colours[256];
+    uint8_t* const palette = (uint8_t*)colours;
     Seen seen = {w->seen};
     uint16_t* const nearest = makePalette(w, r, palette) ? NULL : w->nearest;
     if (nearest)
@@ -625,13 +662,13 @@ bool makeOwnPicture(const RgbaPicture& in, uint8_t* out, void* work) {
     else
         seen.forget();
 
-    uint8_t* const small = out + kOwnPictureRecord;
-    startRecord(out, kW, kH, palette);
-    startRecord(small, kW / 2, kH / 2, palette);
-    for (int y = 0; y < kH; y++) {
+    writeHead(r, 0, kW, kH, palette, shown);
+    writeHead(r, kOwnPictureRecord, kW / 2, kH / 2, palette, shown);
+    for (int y = 0; y < kH && r.going; y++) {
         uint32_t* const row = w->row[y & 1];
-        readRow(w, r, y, row);
-        ditherRow(nearest, &seen, palette, row, kW, y, w->error, out + 16 + 1024 + y * kW);
+        r.read(y, row);
+        ditherRow(nearest, &seen, palette, row, kW, y, w->error, w->made);
+        r.write(16 + 1024 + y * kW, w->made, kW);
         if (!(y & 1)) continue;
         // The small one: each pixel the average of four.
         uint32_t* const up = w->row[0];
@@ -641,7 +678,8 @@ bool makeOwnPicture(const RgbaPicture& in, uint8_t* out, void* work) {
             const uint32_t green = (a >> 8 & 0xFF) + (b >> 8 & 0xFF) + (c >> 8 & 0xFF) + (d >> 8 & 0xFF) + 2;
             up[x] = (two >> 2 & kTwo) | (green >> 2) << 8;
         }
-        ditherRow(nearest, &seen, palette, up, kW / 2, y >> 1, w->smallError, small + 16 + 1024 + (y >> 1) * (kW / 2));
+        ditherRow(nearest, &seen, palette, up, kW / 2, y >> 1, w->smallError, w->made);
+        r.write(kOwnPictureRecord + 16 + 1024 + (y >> 1) * (kW / 2), w->made, kW / 2);
     }
-    return true;
+    return r.going;
 }

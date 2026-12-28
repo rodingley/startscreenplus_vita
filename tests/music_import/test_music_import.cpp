@@ -24,6 +24,9 @@
 #include <psp2/kernel/threadmgr.h>
 int passTime(unsigned us);
 #define sceKernelDelayThread passTime
+inline int sceKernelGetThreadId() { return 1; }
+int g_priority = 191;
+inline int sceKernelChangeThreadPriority(int, int p) { return g_priority = p, 0; }
 #include "music_import.cpp"
 #undef sceKernelDelayThread
 
@@ -66,7 +69,7 @@ bool isFolder(const Str& k) { return g_files.count(k + "/") != 0; }
 int g_answer;       // what the service says next, 0: it adds the song
 bool g_leaves;      // it leaves half a file when it says no
 int g_asks;         // how often it was asked
-bool g_otherApp, g_otherAppSoon, g_lowBattery;
+bool g_otherApp, g_otherAppSoon, g_lowBattery, g_background, g_noCategory;
 bool g_noExport;
 
 const Str kDb = "ux0:mms/music/AVContent.db", kJournal = kDb + "-journal";
@@ -82,8 +85,9 @@ void openDb() {  // as SQLite does: what was half written is taken back
     }
 }
 
-int fakeExport(const char* path, const void* param, void*, CancelFn cancel, ProgressFn, void*, char* out, SceSize cap) {
+int fakeExport(const char* path, const void* param, void*, CancelFn cancel, ProgressFn told, void*, char* out, SceSize cap) {
     g_asks++;
+    told(NULL, 0), told(NULL, 90);
     for (int i = 0; i < 128; i++)
         if (((const char*)param)[i]) return (int)0x80105301;
     const Str from = path, name = from.substr(from.rfind('/') + 1);
@@ -239,12 +243,19 @@ int sceAppMgrGetRunningAppIdListForShell(SceInt32* ids, int) {
     int n = 0;
     ids[n++] = 1;
     if (g_appOpen) ids[n++] = 2;
+    if (g_background) ids[n++] = 4;
     if (g_otherApp) ids[n++] = 3;
     return n;
 }
 SceUID sceAppMgrGetProcessIdByAppIdForShell(SceInt32 id) { return 100 + id; }
 int sceAppMgrGetNameById(SceUID pid, char* name) {
-    strcpy(name, pid == 101 ? "NPXS10009" : pid == 102 ? "YTMV00001" : "PCSF00001");
+    strcpy(name, pid == 101 ? "NPXS10009" : pid == 102 ? "YTMV00001" : pid == 104 ? "BACK00001" : "PCSF00001");
+    return 0;
+}
+int sceAppMgrAppParamGetString(int pid, int param, char* s, SceSize n) {
+    if (param != 8 || n < 4) return -1;
+    if (pid == 103 && g_noCategory) return -1;
+    strcpy(s, pid == 104 ? "gdd" : pid == 101 ? "gda" : "gd");
     return 0;
 }
 int scePowerIsLowBattery() { return g_lowBattery; }
@@ -262,7 +273,9 @@ int taiGetModuleExportFunc(const char* module, uint32_t, uint32_t nid, uintptr_t
     return 0;
 }
 std::vector<std::vector<uint8_t>> g_blocks;
+bool g_littleMemory;  // only the smaller working memory is to be had
 extern "C" SceUID ssm_sceKernelAllocMemBlock(const char*, int, SceSize size, const void*) {
+    if (g_littleMemory && size > 128 * 1024) return -1;
     g_blocks.emplace_back(size);
     return (SceUID)g_blocks.size() - 1;
 }
@@ -386,8 +399,15 @@ M4aResult convert(const Str& aac, const Str& jpg, const M4aTags& tags, Str& out,
     g_files = {{"ux0:t/", ""}, {"ux0:t/a.aac", aac}};
     if (!jpg.empty()) g_files["ux0:t/a.jpg"] = jpg;
     std::vector<uint8_t> work(M4A_WORK);
-    const M4aResult r = makeM4a("ux0:t/a.aac", "ux0:t/a.jpg", tags, "ux0:t/a.m4a", work.data(), &info);
+    const M4aResult r = makeM4a("ux0:t/a.aac", "ux0:t/a.jpg", tags, "ux0:t/a.m4a", work.data(), M4A_WORK, &info);
     out = g_files.count("ux0:t/a.m4a") ? g_files["ux0:t/a.m4a"] : Str();
+    // And with the bigger pieces: the same file, whatever it came from.
+    std::vector<uint8_t> more(M4A_WORK_FAST);
+    M4aInfo info2;
+    g_files.erase("ux0:t/a.m4a");
+    const M4aResult r2 = makeM4a("ux0:t/a.aac", "ux0:t/a.jpg", tags, "ux0:t/a.m4a", more.data(), M4A_WORK_FAST, &info2);
+    const Str out2 = g_files.count("ux0:t/a.m4a") ? g_files["ux0:t/a.m4a"] : Str();
+    check(r2 == r && (r != M4A_DONE || (out2 == out && !memcmp(&info, &info2, sizeof(info)))), "the bigger pieces made another file");
     check(g_open.empty(), "a file left open");
     return r;
 }
@@ -538,12 +558,15 @@ void newVita() {
     memset(&g_list, 0, sizeof(g_list));
     g_answer = g_asks = 0;
     g_exportLoaded = 0;
-    g_leaves = g_otherApp = g_otherAppSoon = g_lowBattery = g_noExport = false;
+    g_leaves = g_background = g_noCategory = g_otherApp = g_otherAppSoon = g_lowBattery = g_noExport = false;
     g_space = -1;
     g_step = g_cutAt = 0;
 }
 Pass run(int times = 40) {  // as the thread does, the waits left out
-    std::vector<uint8_t> work(M4A_WORK);
+    static bool s_fast;
+    s_fast = !s_fast;  // each working memory in turn
+    g_workSize = s_fast ? M4A_WORK_FAST : M4A_WORK;
+    std::vector<uint8_t> work((size_t)g_workSize);
     std::vector<Added> songs((size_t)kMaxSongs);
     Pass p = LATER;
     for (int i = 0; i < times && p != ALL_ADDED; i++) p = onePass(work.data(), songs.data());
@@ -716,6 +739,13 @@ void uses() {
     newVita();
     download(A, "First");
     check(!notNow(), "the Music app and the download's own app are all right");
+    g_background = true;
+    check(!notNow() && !whatRuns().other, "an app's background part is all right");
+    g_otherApp = true;
+    check(notNow(), "a game is not, with one there");
+    g_noCategory = true;
+    check(notNow(), "nor an app of no known kind");
+    g_otherApp = g_noCategory = false;
     g_otherAppSoon = true;
     check(run(1) == LATER && notNow() && rowsOf(A) == 0, "a game started: it went on");
     g_otherApp = g_otherAppSoon = false;
@@ -804,6 +834,27 @@ void thread() {
         if (s == 20) g_appOpen = true, download(A, "First");
         if (s == 27) check(filesOf(A) == 1, "opened in the first minute");
     });
+    // An app's background part: nothing waits for it.
+    newVita();
+    g_background = g_appOpen = true;
+    live(400, [](int s) {
+        if (s == 100) download(A, "First");
+        if (s == 103) check(filesOf(A) == 1, "a download with an app's background part there");
+        if (s == 200) download(B, "Second"), download(C, "Third"), g_appOpen = false;
+        if (s == 215) check(filesOf(B) == 1 && filesOf(C) == 1, "two more as the app closed");
+    });
+    whole("an app's background part");
+    check(g_priority == kLowest, "left at its working priority");
+    // Little memory left in SceShell: slower, not never.
+    newVita();
+    g_littleMemory = g_appOpen = true;
+    live(200, [](int s) {
+        if (s == 100) download(A, "First");
+        if (s == 107) check(filesOf(A) == 1, "a download with little memory");
+    });
+    check(g_workSize == M4A_WORK, "the smaller memory taken");
+    g_littleMemory = false;
+    whole("little memory");
     // A game with a download waiting: the card is the game's until it's over.
     newVita();
     g_appOpen = true;

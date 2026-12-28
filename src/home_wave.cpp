@@ -154,19 +154,18 @@ static_assert(sizeof(Wave) <= kWaveWork, "work");
 
 namespace {
 
-uint32_t g_seed;
-float random1() {  // Sony's own (0x8105188C), -1 to 1 in 2056 steps
-    g_seed = g_seed * 0x41C64E6Du + 0x3039u;
-    return (float)((g_seed >> 16 & 0x7FFF) % 2056) * 2 / 2056 - 1;
+float random1(uint32_t& seed) {  // Sony's own (0x8105188C), -1 to 1 in 2056 steps
+    seed = seed * 0x41C64E6Du + 0x3039u;
+    return (float)((seed >> 16 & 0x7FFF) % 2056) * 2 / 2056 - 1;
 }
 
 // The heights of the 32 x 32 patch into high.
 void makeSea(const WaveNumbers& n, float* re, float* im, float* high) {
-    g_seed = 1;
+    uint32_t seed = 1;
     const float l = n.wind * n.wind / n.gravity, dx = cosine(n.windDir), dy = sine(n.windDir);
     for (int j = 0, i = 0; j < kSea; j++)
         for (int k = 0; k < kSea; k++, i++) {
-            const float a = random1(), b = random1();
+            const float a = random1(seed), b = random1(seed);
             const float x = kPi * k / n.patch, y = 2 * kPi * j / n.patch, q = x * x + y * y;
             float s = 0;
             if (q > 0) {

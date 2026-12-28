@@ -45,6 +45,7 @@
 
 #include <paf.h>
 
+#include "paf_call.h"
 #include "passcode_keys.h"
 #include "wallpaper_passcode.h"
 
@@ -64,8 +65,9 @@ PassPafFn g_passPaf[] = {
     {"Widget::FindChild", 0x073F8C68, 0x9D304F4A, 0},
     {"Plane::TypeName", 0x073F8C68, 0x60C533C8, 0},
     {"Plane::SetTexture", 0x073F8C68, 0x440A9334, 0},
+    {"Widget::SetSize", 0x073F8C68, 0x046AA07D, 0},
 };
-enum { PASS_FIND, PASS_PAGE_ROOT, PASS_FIND_CHILD, PASS_PLANE_TYPE, PASS_SET_TEXTURE };
+enum { PASS_FIND, PASS_PAGE_ROOT, PASS_FIND_CHILD, PASS_PLANE_TYPE, PASS_SET_TEXTURE, PASS_SET_SIZE };
 
 typedef paf::Plugin* (*FindFn)(const char*);
 typedef paf::ui::Widget* (*PageRootFn)(const paf::Plugin*, const paf::IDParam&);
@@ -75,6 +77,9 @@ typedef bool (*IsInheritFn)(paf::ui::Widget*, const char*);
 // Its first argument is an intrusive_ptr, one pointer in memory: only read,
 // and the plane adds a reference of its own.
 typedef int (*SetTextureFn)(paf::ui::Widget*, paf::graph::Surface* const*, int, uint32_t);
+
+// (math::v4 const&, Timer*, int32_t id, int32_t opt, float delay, AnimCB, void*)
+typedef int (*PlaneSizeFn)(paf::ui::Widget*, const float*, void*, int, int, float, void*, void*) SONY_FLOATS;
 
 const uint32_t kPasscodePage = 0x892604C8;   // power_manage_plugin: the passcode screen
 const uint32_t kPasscodePlane = 0xD1312BD0;  // its plane, with Sony's blue
@@ -165,6 +170,12 @@ void dress(BluePage& p, paf::graph::Surface* picture, const char* when) {
     }
     const int rc = ((SetTextureFn)g_passPaf[PASS_SET_TEXTURE].fn)(plane, &picture, 0, 0);
     p.ours = rc >= 0;
+    // Sony's planes are 960 x 544, and what is on them is in their middle, which stays.
+    const float wide = wallpaperWide();
+    if (p.ours && wide != 960) {
+        const float size[4] __attribute__((aligned(16))) = {wide, 544, 0, 0};
+        ((PlaneSizeFn)g_passPaf[PASS_SET_SIZE].fn)(plane, size, NULL, 0x10004 /* ANIM_SIZE */, 0, 0.0f, NULL, NULL);
+    }
     if (!p.ours) logLine("wallpaper: %s: not taken, Sony's blue stays, %s (0x%08X)", p.name, when, (unsigned)rc);
 }
 
@@ -285,6 +296,8 @@ paf::graph::Surface* g_glow;           // the music buttons' glow, kept once fou
 // 0x81016704, 0x81008AD6), after this round and before the first picture of its fade
 // in, so the next round changes both. It is added to what is under it, as the buttons'
 // is. Nothing to give back: Sony's come with the next press, on any keypad.
+// A number's sign turns blue with it (0x8100A100) and stays so, as the dots and the D-pad's
+// highlight are blue too.
 void glowsTick() {
     if (!g_keysDark || !g_glow) return;
     for (int i = 0; i < kPasscodeButtons; i++) {
@@ -441,5 +454,3 @@ void wallpaperWatchPasscode() {
 }
 
 bool wallpaperPasscodeShowing() { return g_pages[PAGE_PASSCODE].open && g_pages[PAGE_PASSCODE].ours; }
-
-bool wallpaperPasscodeUnder() { return g_pages[PAGE_UNDER].open && g_pages[PAGE_UNDER].ours; }

@@ -27,12 +27,14 @@ enum M4aResult {
     M4A_FILE      // a file couldn't be read or written
 };
 
-const int M4A_WORK = 64 * 1024;  // working memory, whatever the song's length
+const int M4A_WORK = 64 * 1024;        // working memory, whatever the song's length
+const int M4A_WORK_FAST = 208 * 1024;  // or this much, for bigger pieces and one read less
 
 // Writes out from the AAC file aac and the JPEG file cover (one that isn't
 // there, or isn't a JPEG, is left out). The AAC file is read three times: to
 // count its frames, for their sizes, and for the sound, so the M4A's index
-// can be at its start, as iTunes puts it. What is at out when it isn't
-// M4A_DONE is of no use.
+// can be at its start, as iTunes puts it. With M4A_WORK_FAST the sizes are kept
+// from the first time (up to 12 minutes of sound): it is read twice. What is at
+// out when it isn't M4A_DONE is of no use.
 M4aResult makeM4a(const char* aac, const char* cover, const M4aTags& tags, const char* out, uint8_t* work,
-                  M4aInfo* info);
+                  int workSize, M4aInfo* info);

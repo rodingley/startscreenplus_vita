@@ -64,7 +64,6 @@ extern "C" int ssm_sceKernelGetMemBlockBase(SceUID uid, void** base);
 namespace {
 
 using paf::graph::Surface;
-using paf::graph::SurfaceCLUT;
 using paf::ui::Widget;
 
 // ── PAF, looked up at run time (no PAF imports, as in main.cpp) ────────────
@@ -107,17 +106,12 @@ PageFn g_pagePaf[] = {
     {"Surface::Release", 0xA070D6A7, 0x9FAF51CF, 0},
     {"Surface::GetPagePtr", 0xA070D6A7, 0x87657577, 0},
     {"Surface::GetRawTexture", 0xA070D6A7, 0xF3A83569, 0},
-    {"Surface::AttachCLUT", 0xA070D6A7, 0xA5E7D5C0, 0},
-    {"SurfaceCLUT::operator new", 0xA070D6A7, 0x105DE194, 0},
-    {"SurfaceCLUT::SurfaceCLUT (over memory)", 0xA070D6A7, 0x8D0521BE, 0},
-    {"SurfaceCLUT::AddRef", 0xA070D6A7, 0xE57F91FC, 0},
-    {"SurfaceCLUT::Release", 0xA070D6A7, 0xFBAF7B7F, 0},
 };
 enum {
     P_FIND, P_ROOT, P_OPEN, P_GET_TEXTURE, P_CALLS_ADD, P_CALLS_REMOVE, P_CHILD, P_SIZE, P_ALPHA, P_GET_SIZE, P_LISTEN,
     P_FOCUS, P_DISABLE, P_LETTERS, P_ITEM, P_CELL_SIZE, P_GET_CELL, P_PLANE_TEXTURE, P_BUTTON_TEXTURE, P_BOX_TYPE, P_PLANE_TYPE,
     P_BUTTON_TYPE, P_LIST_TYPE, P_PAF_NEW, P_PAF_DELETE, P_ALLOC, P_FREE, P_NEW, P_SURFACE, P_ADDREF, P_RELEASE, P_PAGE_PTR, P_RAW,
-    P_ATTACH, P_CLUT_NEW, P_CLUT, P_CLUT_ADDREF, P_CLUT_RELEASE, P_COUNT
+    P_COUNT
 };
 static_assert(sizeof(g_pagePaf) / sizeof(g_pagePaf[0]) == P_COUNT, "g_pagePaf and its names");
 
@@ -149,8 +143,6 @@ typedef void (*SurfaceFn)(void* self, int w, int h, int mode, int order, int pag
 typedef int (*RefFn)(void*);
 typedef void* (*PagePtrFn)(const Surface*, int page);
 typedef const uint32_t* (*RawFn)(Surface*);
-typedef int (*AttachFn)(Surface*, SurfaceCLUT* const*);
-typedef void (*ClutFn)(void* self, int mode, void* palette, int entries);
 
 // (Not for those with SONY_FLOATS: a template drops it from its type.)
 template <class F>
@@ -162,8 +154,8 @@ typedef int (*PageFnCall)(const char* xml, const char* page, const char* style);
 typedef int (*BackFn)(const char* page, int);
 uintptr_t g_openPage, g_goBack;
 
-const uint32_t kSurfaceSize = 148, kClutSize = 40;   // what Sony's code asks for each
-const int kIndex8 = 22, kRgba8888 = 4, kLinear = 1;  // ImageMode, ImageMode, ImageOrder
+const uint32_t kSurfaceSize = 148;                   // what Sony's code asks for it
+const int kRgba8888 = 4, kLinear = 1;                // ImageMode, ImageOrder
 const int kMainMemory = 0;                           // GraphMem::DeviceType
 
 // ── Sony's parts ────────────────────────────────────────────────────────────
@@ -284,14 +276,18 @@ Surface* texture(paf::Plugin* plugin, uint32_t id) {  // a reference to release,
 }
 
 // ── The choices, as they stand ──────────────────────────────────────────────
-// Small pictures, PICTURE_* (peel_page.h): each choice's, and the home screen's theme's.
-const int kPackage = kPeelChoices;
-const int kPictures = kPeelChoices + 1;
+// Pictures, PICTURE_* (peel_page.h): each choice's, and the small ones of the home screen
+// and of Default. All are made alike (thumbFull); the second page has the home screen's
+// and Default's as the peel has them, bigger.
+const int kPackage = kPeelChoices, kStart = kPeelChoices + 1;
+const int kPictures = kPeelChoices + 2;
 volatile int g_picture[kPictures];
 SmallSize g_size[kPictures];  // set before it is told
-const int kPackageW = 226, kPackageH = 128;  // as big as Sony's page draws it
-const uint32_t kPackageRoom = (1024 + ((kPackageW + 7) & ~7) * kPackageH + 63) & ~63u;
-const uint32_t kPictureRoom = (kSmallRoom + 63) & ~63u;  // the GPU's palettes start on 64 bytes
+const SmallSize kBox = {226, 128};  // as big as Sony's page draws it
+const uint32_t kBoxRoom = ((kBox.w + 7) & ~7) * kBox.h * 4;
+static_assert(!(kBoxRoom & 63) && !(kThumbSize & 63), "room");
+uint32_t roomFor(int i) { return i >= kPeelChoices || kPeelOrder[i].wallpaper == WALLPAPER_OWN ? kBoxRoom : kThumbSize; }
+int smallOf(int wallpaper) { return wallpaper == WALLPAPER_HOME ? kPackage : kStart; }
 
 PicturePageSetting g_setting;
 int g_found;     // 0 not looked up yet, 1 all found, -1 not
@@ -335,10 +331,10 @@ int pictureOf(int i) {
 }
 // What a place on the first page shows, and how far that is.
 int shownIn(int i, int* which) {
-    const int package = g_ready ? g_picture[kPackage] : PICTURE_NONE;
-    const bool small = boxOfPackage(kPeelOrder[i].wallpaper, package);
-    *which = small ? kPackage : i;
-    return small ? package : pictureOf(i);
+    const int small = smallOf(kPeelOrder[i].wallpaper), is = g_ready ? g_picture[small] : PICTURE_NONE;
+    const bool has = boxOfSmall(kPeelOrder[i].wallpaper, is);
+    *which = has ? small : i;
+    return has ? is : pictureOf(i);
 }
 bool homeNamed() { return g_ready && nameKnown(g_picture[kPackage]); }
 int placeOf(int wallpaper) {
@@ -373,14 +369,16 @@ void listen(Widget* button, int at) {
 // ── Getting the pictures: the thread ─────────────────────────────────────────
 uint8_t* g_memory;
 Surface* g_surface[kPictures];
-SurfaceCLUT* g_clut[kPictures];
 int g_leftAt[kPictures];  // the tick only we had it again
 volatile bool g_working, g_enough;
 SceInt64 g_closedAt;
 bool g_waitSaid;
 
-// (kPackage's is the last: it needs less.)
-uint8_t* roomOf(int i) { return g_memory + i * kPictureRoom; }
+uint8_t* roomOf(int i) {
+    uint8_t* at = g_memory;
+    for (int k = 0; k < i; k++) at += roomFor(k);
+    return at;
+}
 
 struct WorkBlock {
     SceUID uid;
@@ -404,16 +402,30 @@ struct ReadFile {
 };
 int notEnough(void*) { return g_enough ? -1 : 0; }
 
-int ofPhoto(uint8_t* out, SmallSize* is) {
+int ofPhoto(uint8_t* out, SmallSize* is, uint8_t* work) {
+    *is = kBox;
+    {
+        ReadFile whole(OWN_PICTURE_WHOLE_FILE);
+        if (whole.fd >= 0) {
+            const int rc = thumbPhoto(whole, out, work, notEnough, NULL, *is);
+            if (rc == 0 || rc == -5) return rc;
+        }
+    }
     ReadFile f(OWN_PICTURE_FILE);
-    return f.fd < 0 ? f.fd : smallCopy(f, out, is);
+    return f.fd < 0 ? f.fd : thumbPhoto(f, out, work, notEnough, NULL, *is);
+}
+// Sony's own small picture for its default start screen.
+int ofStart(uint8_t* out, SmallSize* is, uint8_t* work) {
+    ReadFile f("vs0:data/internal/theme/defaultTheme_startScreen.png");
+    *is = kBox;
+    return f.fd < 0 ? f.fd : thumbImage(f, out, work, notEnough, NULL, *is);
 }
 int ofBlue(uint8_t* out, SmallSize* is, uint8_t* work) {
     ReadFile f(kPowerRco);
     if (f.fd < 0) return f.fd;
     const SceOff size = sceIoLseek(f.fd, 0, SCE_SEEK_END);
     if (size <= 0 || size > 0x100000) return -1;
-    return smallTexture(f, (uint32_t)size, kStartBlue, out, is, work);
+    return thumbTexture(f, (uint32_t)size, kStartBlue, out, is, work, notEnough, NULL);
 }
 
 // The home screen's, both of them.
@@ -426,8 +438,7 @@ const int kNoPackage = 1;
 int ofPackage(uint8_t* out, SmallSize* is, uint8_t* work) {
     if (!g_box.package.path[0]) return kNoPackage;
     ReadFile f(g_box.package.path);
-    is->w = kPackageW;
-    is->h = kPackageH;
+    *is = kBox;
     return f.fd < 0 ? f.fd : thumbImage(f, out, work, notEnough, NULL, *is);
 }
 void tellPackage(int rc) {
@@ -451,19 +462,27 @@ int ofHome(uint8_t* out, SmallSize* is, uint8_t* work) {
     tellPackage(small);  // on the page before the other is begun
     if (!g_box.there) return ofBlue(out, is, work);
     const HomePage& page = g_box.page;
-    int rc = homeBoxRead(g_box.line, out, is);
+    int rc = homeBoxRead(g_box.line, out, is, work, notEnough, NULL);
     if (rc == 1) {
         if (!page.path[0]) {
             rc = thumbWave(page.wave, out, work, notEnough, NULL);
         } else {
             ReadFile f(page.path);
-            rc = f.fd < 0 ? f.fd : thumbImage(f, out, work, notEnough, NULL);
+            rc = f.fd < 0 ? f.fd : thumbImage(f, out, work, notEnough, NULL, {kThumbW, kThumbH}, true);
         }
         is->w = kThumbW;
         is->h = kThumbH;
         if (!rc) homeBoxKeep(g_box.line, out);
     }
-    return rc == -2 || rc == -3 ? ofBlue(out, is, work) : rc;
+    if (rc == -5) return rc;
+    if (rc == -2 || rc == -3) return ofBlue(out, is, work);
+    // A theme without a small picture, or none: this one made small.
+    if (!rc && small) {
+        const int made = thumbSmaller(out, *is, false, roomOf(kPackage), work, notEnough, NULL, g_size[kPackage] = kBox);
+        if (made == -5) return -5;
+        if (!made) tellPackage(0);
+    }
+    return rc;
 }
 // Whether either is another by now: a theme or a background was set meanwhile.
 bool homeChanged(uint8_t* work) {
@@ -495,8 +514,17 @@ void getPictures() {
         }
         uint8_t* const out = roomOf(i);
         const int what = kPeelOrder[i].wallpaper;
+        if (what == WALLPAPER_DEFAULT && work.base) {
+            const int small = ofStart(roomOf(kStart), &g_size[kStart], work.base);
+            if (small == -5) break;
+            __sync_synchronize();
+            g_picture[kStart] = small ? PICTURE_NOT_MADE : PICTURE_MADE;
+            if (small) logLine("picture page: Sony's small picture for Default can't be had (0x%08X)", (unsigned)small);
+        } else if (what == WALLPAPER_DEFAULT) {
+            g_picture[kStart] = PICTURE_NOT_MADE;
+        }
         const int rc = !work.base                  ? -10
-                       : what == WALLPAPER_OWN     ? ofPhoto(out, &g_size[i])
+                       : what == WALLPAPER_OWN     ? ofPhoto(out, &g_size[i], work.base)
                        : what == WALLPAPER_DEFAULT ? ofBlue(out, &g_size[i], work.base)
                                                    : ofHome(out, &g_size[i], work.base);
         if (rc == -5) break;
@@ -532,9 +560,7 @@ void startThread() {
 int release(int i) {
     int left = 0;
     if (g_surface[i]) left |= paf_<RefFn>(P_RELEASE)(g_surface[i]);
-    if (g_clut[i]) left |= paf_<RefFn>(P_CLUT_RELEASE)(g_clut[i]);
     g_surface[i] = NULL;
-    g_clut[i] = NULL;
     return left;
 }
 bool onlyOurs(Surface* s) {
@@ -545,27 +571,16 @@ bool onlyOurs(Surface* s) {
 // for both pages. NULL when PAF won't have it.
 Surface* const* surfaceOf(int i) {
     if (g_surface[i]) return &g_surface[i];
-    uint8_t *palette = roomOf(i), *pixels = palette + 1024;
-    void* c = paf_<NewFn>(P_CLUT_NEW)(kClutSize);
-    if (!c) return NULL;
-    paf_<ClutFn>(P_CLUT)(c, kRgba8888, palette, 256);
-    g_clut[i] = (SurfaceCLUT*)c;
-    paf_<RefFn>(P_CLUT_ADDREF)(g_clut[i]);
+    uint8_t* const pixels = roomOf(i);
     void* mem = paf_<NewFn>(P_NEW)(kSurfaceSize);
-    if (!mem) {
-        release(i);
-        return NULL;
-    }
-    paf_<SurfaceFn>(P_SURFACE)(mem, g_size[i].w, g_size[i].h, kIndex8, kLinear, 1, pixels, 0, 1, 0);
+    if (!mem) return NULL;
+    paf_<SurfaceFn>(P_SURFACE)(mem, g_size[i].w, g_size[i].h, kRgba8888, kLinear, 1, pixels, 0, 1, 0);
     Surface* s = (Surface*)mem;
     paf_<RefFn>(P_ADDREF)(s);
     g_surface[i] = s;
-    const int rc = paf_<AttachFn>(P_ATTACH)(s, &g_clut[i]);
     const uint32_t* t = paf_<RawFn>(P_RAW)(s);  // the GPU's own words
-    if (rc >= 0 && paf_<PagePtrFn>(P_PAGE_PTR)(s, 0) == pixels && t && (t[2] & ~3u) == (uint32_t)pixels &&
-        t[3] << 6 == (uint32_t)palette)
-        return &g_surface[i];
-    logLine("picture page: PAF didn't take picture %d (0x%08X)", i, (unsigned)rc);
+    if (paf_<PagePtrFn>(P_PAGE_PTR)(s, 0) == pixels && t && (t[2] & ~3u) == (uint32_t)pixels) return &g_surface[i];
+    logLine("picture page: PAF didn't take picture %d", i);
     release(i);
     return NULL;
 }
@@ -576,14 +591,14 @@ void getMemory() {
     if (!givenBack(false)) return;
     g_enough = g_homeLook = false;
     g_name[0] = 0;
-    const uint32_t size = (kPeelChoices * kPictureRoom + kPackageRoom + 0xFFF) & ~0xFFFu;
+    const uint32_t size = (uint32_t)(roomOf(kPictures) - roomOf(0) + 0xFFF) & ~0xFFFu;
     g_memory = (uint8_t*)paf_<AllocFn>(P_ALLOC)(kMainMemory, size, "StartScreenPlusThumbs", NULL);
     if (!g_memory) logLine("picture page: no memory for its pictures (%u KB)", (unsigned)(size / 1024));
     for (int i = 0; i < kPeelChoices; i++) {
         g_again[i] = false;
         g_picture[i] = !g_memory ? PICTURE_NOT_MADE : kPeelOrder[i].wallpaper == WALLPAPER_OWN ? PICTURE_NONE : PICTURE_ASKED;
     }
-    g_picture[kPackage] = g_memory ? PICTURE_ASKED : PICTURE_NOT_MADE;
+    g_picture[kPackage] = g_picture[kStart] = g_memory ? PICTURE_ASKED : PICTURE_NOT_MADE;
     g_ready = true;
 }
 
@@ -958,7 +973,10 @@ void picturesTick() {
     if (!g_ready) return getMemory();
     if (!g_memory) return;
     for (int i = 0; i < kPeelChoices; i++) {
-        if (g_picture[i] == PICTURE_NONE && boxShows(kPeelOrder[i].wallpaper, g_setting.chosen())) g_picture[i] = PICTURE_ASKED;
+        if (g_picture[i] == PICTURE_NONE && boxShows(kPeelOrder[i].wallpaper, g_setting.chosen())) {
+            g_picture[i] = PICTURE_ASKED;
+            g_again[i] = false;  // (asked for the first time: it is the new one)
+        }
         if (g_again[i] && g_picture[i] != PICTURE_ASKED) {
             g_again[i] = false;
             g_leftAt[i] = 0;

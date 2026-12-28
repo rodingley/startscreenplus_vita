@@ -16,6 +16,7 @@ const Item kItems[kSettings] = {
     {"back_button", &Settings::backButton, 1, 1},
     {"wallpaper", &Settings::wallpaper, WALLPAPER_DEFAULT, WALLPAPER_OWN},
     {"primary_panel", &Settings::primaryPanel, PRIMARY_NOTIFICATIONS, PRIMARY_MUSIC},
+    {"peel_zoom", &Settings::peelZoom, 1, 1},
 };
 
 bool blank(char c) { return c == ' ' || c == '\t' || c == '\r'; }

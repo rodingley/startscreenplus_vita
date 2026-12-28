@@ -1639,7 +1639,7 @@ void slideWords(uint32_t row, paf::ui::Widget* drawer, float ms) {
     float right = kRowHalfW - 24 - w.timeW - kTimeGap;
     if (!w.timeW || right > kWordsRight) right = kWordsRight;
     // What an app was busy with (0x40 to 0x4F, or 0x80 to 0x8F done) has it 5 further in (0x1763E2).
-    const uint32_t kind = made ? *(const uint32_t*)(made->item + 0x28) & ~0xFu : 0;
+    const uint32_t kind = made && made->item ? *(const uint32_t*)(made->item + 0x28) & ~0xFu : 0;
     const float underLeft = kWordsLeft + (kind == 0x40 || kind == 0x80 ? 5 : 0);
     slideLine(text[0], w.line[0], left, kWordsRight, w.y[0], ms);
     if (w.two) slideLine(text[1], w.line[1], underLeft, right, w.y[1], ms);
@@ -1700,7 +1700,7 @@ void adjustRow(paf::ui::Widget* row) {
     if (bg) {
         setSizeIf(bg, kContentW, kContentH);
         setPosIf(bg, 0, -kContentDown);
-        if (g_fillOn) scaleOrHideIf(bg, 0);
+        if (g_fillOn) scaleOrHideIf(bg, (uint32_t)row == g_litRow ? 1 : 0);  // (a finger may be on it)
     }
     if (line) {
         setSizeIf(line, g_cellW, kRowLineH);

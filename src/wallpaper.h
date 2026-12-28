@@ -10,7 +10,5 @@
 void wallpaperScreen();
 // The start screen's page is being deleted.
 void wallpaperGone();
-// What is behind the start screen's peel is also what is under the start screen.
-bool wallpaperStays();
 // Every time round SceShell's UI loop, after the start screen has gone too.
 void wallpaperTick();

@@ -340,6 +340,54 @@ const Words kWords[] = {
          u"Image",  // English (United Kingdom)
          u"Görüntü",  // Turkish
      }},
+    // In Sony's way of saying it, not Sony's own words.
+    {"peel_zoom",
+     {
+         u"はがしたときのズーム",  // Japanese
+         u"Peel Zoom",  // English (United States)
+         u"Zoom après avoir tiré l'écran",  // French
+         u"Zoom al tirar de la pantalla",  // Spanish
+         u"Zoom beim Blättern",  // German
+         u"Zoom quando tiri giù la schermata",  // Italian
+         u"Zoomen bij het bladeren",  // Dutch
+         u"Zoom ao folhear o ecrã",  // Portuguese (Portugal)
+         u"Увеличение при стягивании экрана",  // Russian
+         u"화면을 벗길 때 확대",  // Korean
+         u"撕下畫面時放大",  // Chinese (traditional)
+         u"撕下画面时放大",  // Chinese (simplified)
+         u"Zoomaus pyyhkäistäessä",  // Finnish
+         u"Zooma när skärmen dras bort",  // Swedish
+         u"Zoom når skærmen trækkes",  // Danish
+         u"Zoom når du blar skjermen",  // Norwegian
+         u"Powiększenie po zdjęciu ekranu",  // Polish
+         u"Zoom ao levantar a tela",  // Portuguese (Brazil)
+         u"Peel Zoom",  // English (United Kingdom)
+         u"Ekran Soyulunca Yakınlaştırma",  // Turkish
+     }},
+    // In Sony's way of saying it, not Sony's own words.
+    {"peel_zoom_hint",
+     {
+         u"この設定をオンにすると、スタート画面をはがしたあとに、うしろの画像が拡大します。",  // Japanese
+         u"If you turn this setting on, the image behind the start screen zooms in after you peel the screen.",  // English (United States)
+         u"Si vous activez ce paramètre, l'image affichée derrière l'écran de démarrage s'agrandit une fois que vous l'avez tiré.",  // French
+         u"Si activas este ajuste, la imagen que se muestra detrás de la pantalla inicial se amplía después de tirar de la pantalla.",  // Spanish
+         u"Wenn du diese Einstellung einschaltest, wird das Bild hinter dem Startbildschirm vergrößert, nachdem du ihn geblättert hast.",  // German
+         u"Se attivi questa impostazione, l'immagine dietro la schermata iniziale si ingrandisce dopo che hai tirato giù la schermata.",  // Italian
+         u"Als je deze instelling inschakelt, wordt de afbeelding achter het startscherm vergroot nadat je het scherm hebt gebladerd.",  // Dutch
+         u"Se ativar esta definição, a imagem por trás do ecrã inicial é ampliada depois de folhear o ecrã.",  // Portuguese (Portugal)
+         u"Если включить данный параметр, изображение за экраном запуска увеличится после того, как вы стянете экран.",  // Russian
+         u"이 설정을 켜기로 하면 시작 화면을 벗긴 후 뒤에 있는 이미지가 확대됩니다.",  // Korean
+         u"若啟用此設定，撕下開始畫面後，其後方的圖像會放大。",  // Chinese (traditional)
+         u"若启用此设定，撕下开始画面后，其后方的图像会放大。",  // Chinese (simplified)
+         u"Jos otat tämän asetuksen käyttöön, käynnistysnäytön takana oleva kuva suurenee, kun olet pyyhkäissyt näyttöä.",  // Finnish
+         u"Om du aktiverar det här alternativet zoomas bilden bakom startskärmen in när du har dragit bort skärmen.",  // Swedish
+         u"Hvis du aktiverer denne indstilling, zoomes der ind på billedet bag startskærmen, når du har trukket skærmen.",  // Danish
+         u"Hvis du slår på denne innstillingen, zoomes det inn på bildet bak startskjermen etter at du har bladd skjermen.",  // Norwegian
+         u"Po włączeniu tego ustawienia obraz za ekranem początkowym powiększa się po zdjęciu ekranu.",  // Polish
+         u"Se você ativar essa configuração, a imagem atrás da tela inicial será ampliada depois que você levantar a tela.",  // Portuguese (Brazil)
+         u"If you turn this setting on, the image behind the start screen zooms in after you peel the screen.",  // English (United Kingdom)
+         u"Bu seçeneği açık olarak ayarlarsanız, başlangıç ekranını soyduktan sonra arkasındaki görüntü yakınlaştırılır.",  // Turkish
+     }},
     // In Sony's way of saying it, not Sony's own words (the verb is Sony's, from
     // topmenu_plugin's "To close an application, peel the LiveArea screen").
     {"back_button",

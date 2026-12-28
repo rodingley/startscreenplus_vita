@@ -42,14 +42,14 @@ It shows the notifications that arrive while the Vita is locked, the newest at t
 Start Screen Plus works with [ViTube Music](https://github.com/PupueStudios/vitube-music), a YouTube Music homebrew app. Songs you download there appear in the Vita's Music app, with their title, artist, album and cover. They then play like any other song.
 
 1. Download a song in ViTube Music.
-2. Close ViTube Music and leave the Vita on for a minute.
+2. Wait about 10 seconds. The plugin adds the song by itself, with ViTube Music open or closed.
 3. Open the Music app and play it.
 
 Songs you only stream in ViTube Music don't show on the start screen.
 
-**When:** the plugin looks for new downloads every few seconds, and adds them one at a time in the background, the oldest first. The first time, it also adds everything you had already downloaded. It waits while:
+**When:** the plugin looks for new downloads a minute after the Vita starts, and every second while ViTube Music is open. It adds them one at a time in the background, the oldest first. The first time, it also adds everything you had already downloaded. It waits while:
 
-- a game or another homebrew app is open, or left open behind its LiveArea (the Vita's own apps and ViTube Music itself don't count);
+- a game or another homebrew app is open, or left open behind its LiveArea (the Vita's own apps, ViTube Music itself and the part of an app that works in the background don't count);
 - the battery is low and the Vita isn't charging;
 - the memory card is full, or the Music app has its limit of 10,000 songs.
 
@@ -82,7 +82,7 @@ The notification panel grows with its rows, up to three. When the first notifica
 
 - **Without a custom theme:** dark glass inside the frame Sony draws round its own notifications. You choose how dark the glass is.
 - **With a custom theme:** both panels take the background, border and text colours the theme gives its notifications. If the theme gives them no background, the panels have none either.
-- **Passcode screen:** its keys are the Vita's own dark ones, to match the panels, whichever Peel Background you choose. A pressed key lights up white. Every other keypad and keyboard stays as it was.
+- **Passcode screen:** its keys are the Vita's own dark ones, to match the panels, whichever Peel Background you choose. A pressed key lights up white and its number turns blue. Every other keypad and keyboard stays as it was.
 
 ![Both panels with a custom theme](images/theme.png)
 
@@ -111,6 +111,7 @@ Settings > Theme & Background > Start Screen Plus. After a new install or an upd
 | Primary Panel | Which panel is next to the clock when both show. A panel on its own is always there. | Notifications |
 | Panel Opacity | How dark the glass behind both panels is: 25%, 50% or 75%. With a custom theme, the theme's colours are used instead. | 50% |
 | Peel Background | The picture behind the start screen when you peel it, and behind the passcode screen. | Default |
+| Peel Zoom | The Vita's own zoom once the start screen is peeled. When it is off, the picture stays still from the peel to the passcode screen. | On |
 | Peel with Button | Lets you peel the start screen by holding the back button. Peeling by touch always works. | On |
 
 A setting that would do nothing isn't shown: Panel Opacity with a custom theme or with both panels off, and Primary Panel unless both panels are on.
@@ -123,15 +124,16 @@ Its page works like Sony's own Start Screen page beside it, with three pictures 
 
 - **The current theme** (under the theme's name, or Home Screen): the picture of the home screen page you were last on. It changes with the theme and the page. One of the Vita's own moving backgrounds shows as a still picture.
 - **Image:** your own picture. Tap it to open the same list of photos Sony's page opens, and tap it again later to pick another. See [Your own picture](#your-own-picture).
-- **Default:** Sony's own blue. The plugin starts with it.
+- **Default:** Sony's own blue. The plugin starts with it. Its small picture is the one Sony's Start Screen page has for Default; tap it to see the blue.
 
 Tap the theme or Default to see it larger, then choose Select.
 
-The picture you choose is used for both the peel and the passcode screen, at the same size and in the same place. It stays still from one to the other. If it can't be read, Sony's blue stays.
+The picture you choose is used for both the peel and the passcode screen, at the same size and in the same place, whatever is on your start screen. If it can't be read, Sony's blue stays.
 
 #### Your own picture
 
-- **Size:** 960 x 544 fits the whole screen exactly; the status bar covers its top 32 pixels. A picture made for a theme's background (960 x 512) works too. Any other size is cropped from the middle and scaled to fill the screen, never stretched.
+- **Size:** 960 x 544 fits the whole screen exactly; the status bar covers its top 32 pixels. A 960 x 512 picture, a theme's size, is shown at its own size under the status bar. Any other size is cropped from the middle and scaled to fill the screen, never stretched.
+- **On the start screen too:** pick the same picture in Sony's Settings > Theme & Background > Start Screen > Image and here, and the two line up, whatever its size. A picture wider than the screen that you picked in 2.0 or 2.0.1 has to be picked once more for this.
 - **Type:** any picture the Vita's Photos app shows, such as a PNG or JPEG. A theme needs PNGs in 256 colours; here the plugin does that for you.
 - **Getting it on the Vita:** use Content Manager, or copy it over and choose Export media in VitaShell. It then shows in the list of photos.
 
@@ -215,9 +217,9 @@ In `ur0:tai/`:
 
 In `ur0:data/StartScreenPlus/`, the pictures for Peel Background:
 
-- `own_picture.p8`: the picture you picked;
+- `own_picture.p8`: the picture you picked, and `own_picture_whole.p8`: the same with nothing cut off its sides, for one wider than the screen;
 - `wallpaper_home.p8` and `wallpaper_home.txt`: the current theme's picture, and which one it was made from;
-- `home_box.p8`: the small one on the settings page.
+- `home_box.p8`: the same picture, small, for the Peel Background page.
 
 In `ux0:data/StartScreenPlus/`:
 
@@ -277,14 +279,15 @@ The auto-updater reads the latest release's tag and downloads `release/StartScre
 | `src/main.cpp` | Hooks the start screen, builds the music panel from the Quick Menu's Music row, follows the music player and the Music LiveArea, finds and keeps each album's cover, and writes the log |
 | `src/cover_image.cpp` | Turns a JPEG or PNG cover into a small picture, a little at a time |
 | `src/mode_icons.cpp`, `src/music_modes.h` | The shuffle and repeat buttons, always the same as in the Music app |
-| `src/notify_panel.cpp` | The notification panel: Sony's own list, made to work like the home screen's panel. Also where both panels go, the theme's colours, and opening a tapped notification |
-| `src/peel.cpp` | The button peel, on Sony's own page turn |
-| `src/settings_page.cpp`, `src/settings_words.h` | The settings page in Sony's Settings app, and its words in 20 languages |
+| `src/notify_panel.cpp`, `src/panel_slots.h` | The notification panel: Sony's own list, made to work like the home screen's panel. Also where both panels go, the theme's colours, and opening a tapped notification |
+| `src/peel.cpp` | The button peel and Peel Zoom, on Sony's own page turn |
+| `src/settings_page.cpp`, `src/settings_rows.h`, `src/settings_words.h` | The settings page in Sony's Settings app, which of its rows show, and its words in 20 languages |
 | `src/settings.cpp`, `src/settings_file.cpp` | Keeps the settings in a file and reads them at each start screen |
 | `src/picture_page.cpp`, `src/peel_page.h`, `src/page_row.h`, `src/set_page.h` | The Peel Background page, its second page, and how they behave |
-| `src/own_picture.cpp`, `src/big_png.cpp`, `src/picture_p8.cpp` | Peel Background's Image: opens Sony's list of photos and makes the plugin's copy of the one you pick, a big PNG a row at a time |
+| `src/own_picture.cpp`, `src/big_png.cpp` | Peel Background's Image: opens Sony's list of photos and reads the one you pick, a big PNG a row at a time |
+| `src/picture_p8.cpp` | Makes the plugin's copy of a picture, your own or the theme's, in 256 colours |
 | `src/home_picture.cpp`, `src/home_follow.h` | Peel Background's current theme: which home screen page is showing, and when its picture is needed |
-| `src/home_picture_file.cpp`, `src/home_picture_read.cpp` | Finds that page's picture and makes the plugin's copy |
+| `src/home_picture_file.cpp`, `src/home_picture_read.cpp` | Finds that page's picture and reads it, and makes the small pictures on the Peel Background page |
 | `src/home_wave.cpp`, `src/home_wave_numbers.h` | Draws one of the Vita's own moving backgrounds as a still picture |
 | `src/wallpaper.cpp`, `src/peel_fit.h`, `src/wallpaper_passcode.cpp` | Shows the picture behind the peel and on the passcode screen |
 | `src/passcode_keys.h` | The passcode screen's dark keys: which keypad gets them, and when |
@@ -304,6 +307,7 @@ The auto-updater reads the latest release's tag and downloads `release/StartScre
 | `tests/music_import/` | The songs from ViTube Music: damaged files, and the power going off at every step |
 | `tests/hooks/`, `tests/calls/` | That the plugin only hooks parts no other app shares, and calls Sony's functions the way they expect |
 | `tests/keys/`, `tests/firmware/` | Part of the firmware check: the passcode keypad on every firmware, and mistakes the check must keep catching |
+| `tests/slots/`, `tests/modes/` | Where each panel goes for every clock, and shuffle and repeat against the Music app |
 | `tests/notify/` | Run by hand: Sony's own code filling the notification panel |
 
 ## Legal notice

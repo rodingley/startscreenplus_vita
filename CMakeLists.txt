@@ -7,7 +7,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "toolchain")
 endif()
 
-project(StartScreenPlus VERSION 2.0.1 LANGUAGES C CXX ASM)
+project(StartScreenPlus VERSION 2.1 LANGUAGES C CXX ASM)
 include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 add_executable(StartScreenPlus src/main.cpp src/cover_image.cpp src/notify_panel.cpp src/peel.cpp src/updater.cpp src/migrate.cpp src/config_edit.cpp
@@ -193,7 +193,7 @@ add_custom_command(OUTPUT ${BIG_PNG_TEST}
             ${CMAKE_SOURCE_DIR}/tests/own_picture/test_big_png.cpp ${CMAKE_SOURCE_DIR}/src/big_png.cpp
             -x c -std=gnu11 -w ${CMAKE_SOURCE_DIR}/third_party/uzlib/tinflate.c ${CMAKE_SOURCE_DIR}/third_party/uzlib/adler32.c
             ${CMAKE_SOURCE_DIR}/third_party/uzlib/crc32.c -o ${BIG_PNG_TEST}
-    DEPENDS ${CMAKE_SOURCE_DIR}/src/big_png.cpp ${CMAKE_SOURCE_DIR}/src/big_png.h ${CMAKE_SOURCE_DIR}/tests/own_picture/test_big_png.cpp
+    DEPENDS ${CMAKE_SOURCE_DIR}/src/big_png.cpp ${CMAKE_SOURCE_DIR}/src/big_png.h ${CMAKE_SOURCE_DIR}/src/picture_p8.h ${CMAKE_SOURCE_DIR}/tests/own_picture/test_big_png.cpp
     VERBATIM)
 add_custom_target(check_big_png ALL COMMAND ${BIG_PNG_TEST} DEPENDS ${BIG_PNG_TEST} VERBATIM)
 
@@ -204,7 +204,7 @@ add_custom_command(OUTPUT ${START_TEST}
             -I${CMAKE_SOURCE_DIR}/tests/wallpaper/fake -I${CMAKE_SOURCE_DIR}/tests/migrate/fake -I${CMAKE_SOURCE_DIR}/src
             ${CMAKE_SOURCE_DIR}/tests/wallpaper/test_start.cpp -o ${START_TEST}
     DEPENDS ${CMAKE_SOURCE_DIR}/src/wallpaper.cpp ${CMAKE_SOURCE_DIR}/src/peel_fit.h ${CMAKE_SOURCE_DIR}/src/wallpaper.h ${CMAKE_SOURCE_DIR}/src/settings.h
-            ${CMAKE_SOURCE_DIR}/src/own_picture.h ${CMAKE_SOURCE_DIR}/src/home_picture_file.h
+            ${CMAKE_SOURCE_DIR}/src/own_picture.h ${CMAKE_SOURCE_DIR}/src/picture_p8.h ${CMAKE_SOURCE_DIR}/src/home_picture_file.h
             ${CMAKE_SOURCE_DIR}/tests/wallpaper/test_start.cpp ${CMAKE_SOURCE_DIR}/tests/wallpaper/fake/paf.h
             ${CMAKE_SOURCE_DIR}/tests/migrate/fake/vita.h
     VERBATIM)
@@ -254,15 +254,15 @@ add_custom_target(check_modes ALL COMMAND ${MODES_TEST} DEPENDS ${MODES_TEST} VE
 set(HOME_TEST ${CMAKE_CURRENT_BINARY_DIR}/test_home_picture)
 set(UZLIB ${CMAKE_SOURCE_DIR}/third_party/uzlib)
 add_custom_command(OUTPUT ${HOME_TEST}
-    COMMAND ${HOST_CXX} -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+    COMMAND ${HOST_CXX} -std=c++17 -pthread -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
             -I${CMAKE_SOURCE_DIR}/src -I${UZLIB}
             ${CMAKE_SOURCE_DIR}/tests/home_picture/test_home_picture.cpp ${CMAKE_SOURCE_DIR}/src/home_picture_read.cpp
-            ${CMAKE_SOURCE_DIR}/src/home_wave.cpp
+            ${CMAKE_SOURCE_DIR}/src/home_wave.cpp ${CMAKE_SOURCE_DIR}/src/picture_p8.cpp
             -x c -w ${UZLIB}/tinflate.c ${UZLIB}/adler32.c ${UZLIB}/crc32.c
             -o ${HOME_TEST}
     DEPENDS ${CMAKE_SOURCE_DIR}/tests/home_picture/test_home_picture.cpp ${CMAKE_SOURCE_DIR}/src/home_picture_read.cpp
             ${CMAKE_SOURCE_DIR}/src/home_picture_read.h ${CMAKE_SOURCE_DIR}/src/home_wave.cpp
-            ${CMAKE_SOURCE_DIR}/src/home_wave.h ${CMAKE_SOURCE_DIR}/src/home_wave_numbers.h ${UZLIB}/tinflate.c ${UZLIB}/uzlib.h
+            ${CMAKE_SOURCE_DIR}/src/home_wave.h ${CMAKE_SOURCE_DIR}/src/home_wave_numbers.h ${CMAKE_SOURCE_DIR}/src/picture_p8.cpp ${CMAKE_SOURCE_DIR}/src/picture_p8.h ${UZLIB}/tinflate.c ${UZLIB}/uzlib.h
     VERBATIM)
 # And that file put in place by SceShell and by Settings at once
 # (src/home_picture_file.cpp), changing over at every step.
@@ -271,19 +271,34 @@ add_custom_command(OUTPUT ${HOME_FILE_TEST}
     COMMAND ${HOST_CXX} -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread
             -I${CMAKE_SOURCE_DIR}/tests/migrate/fake -I${CMAKE_SOURCE_DIR}/src -I${UZLIB}
             ${CMAKE_SOURCE_DIR}/tests/home_picture/test_home_file.cpp ${CMAKE_SOURCE_DIR}/src/home_picture_read.cpp
-            ${CMAKE_SOURCE_DIR}/src/home_wave.cpp
+            ${CMAKE_SOURCE_DIR}/src/home_wave.cpp ${CMAKE_SOURCE_DIR}/src/picture_p8.cpp
             -x c -w ${UZLIB}/tinflate.c ${UZLIB}/adler32.c ${UZLIB}/crc32.c
             -o ${HOME_FILE_TEST}
     DEPENDS ${CMAKE_SOURCE_DIR}/tests/home_picture/test_home_file.cpp ${CMAKE_SOURCE_DIR}/tests/migrate/fake/vita.h
             ${CMAKE_SOURCE_DIR}/src/home_picture_file.cpp ${CMAKE_SOURCE_DIR}/src/home_picture_file.h
             ${CMAKE_SOURCE_DIR}/src/home_picture_read.cpp ${CMAKE_SOURCE_DIR}/src/home_picture_read.h
             ${CMAKE_SOURCE_DIR}/src/home_wave.cpp ${CMAKE_SOURCE_DIR}/src/home_wave.h
-            ${CMAKE_SOURCE_DIR}/src/home_wave_numbers.h ${UZLIB}/tinflate.c ${UZLIB}/uzlib.h
+            ${CMAKE_SOURCE_DIR}/src/home_wave_numbers.h ${CMAKE_SOURCE_DIR}/src/picture_p8.cpp ${CMAKE_SOURCE_DIR}/src/picture_p8.h ${UZLIB}/tinflate.c ${UZLIB}/uzlib.h
+    VERBATIM)
+# Image's small picture on the Peel Background page, as Sony's page has a photo's.
+set(PHOTO_THUMB_TEST ${CMAKE_CURRENT_BINARY_DIR}/test_photo_thumb)
+add_custom_command(OUTPUT ${PHOTO_THUMB_TEST}
+    COMMAND ${HOST_CXX} -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all
+            -I${CMAKE_SOURCE_DIR}/src -I${UZLIB}
+            ${CMAKE_SOURCE_DIR}/tests/home_picture/test_photo_thumb.cpp ${CMAKE_SOURCE_DIR}/src/home_picture_read.cpp
+            ${CMAKE_SOURCE_DIR}/src/home_wave.cpp ${CMAKE_SOURCE_DIR}/src/picture_p8.cpp
+            -x c -w ${UZLIB}/tinflate.c ${UZLIB}/adler32.c ${UZLIB}/crc32.c
+            -o ${PHOTO_THUMB_TEST}
+    DEPENDS ${CMAKE_SOURCE_DIR}/tests/home_picture/test_photo_thumb.cpp ${CMAKE_SOURCE_DIR}/src/home_picture_read.cpp
+            ${CMAKE_SOURCE_DIR}/src/home_picture_read.h ${CMAKE_SOURCE_DIR}/src/home_wave.cpp ${CMAKE_SOURCE_DIR}/src/home_wave.h
+            ${CMAKE_SOURCE_DIR}/src/picture_p8.cpp ${CMAKE_SOURCE_DIR}/src/picture_p8.h ${CMAKE_SOURCE_DIR}/src/own_picture.h
+            ${UZLIB}/tinflate.c ${UZLIB}/uzlib.h
     VERBATIM)
 add_custom_target(check_home_picture ALL
     COMMAND ${HOME_TEST} ${CMAKE_SOURCE_DIR}/tests/home_picture/files
     COMMAND ${HOME_FILE_TEST} ${CMAKE_SOURCE_DIR}/tests/home_picture/files
-    DEPENDS ${HOME_TEST} ${HOME_FILE_TEST}
+    COMMAND ${PHOTO_THUMB_TEST}
+    DEPENDS ${HOME_TEST} ${HOME_FILE_TEST} ${PHOTO_THUMB_TEST}
     VERBATIM)
 
 # Every make: everything the plugin reaches in Sony's code (SceShell's start

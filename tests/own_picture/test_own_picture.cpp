@@ -56,19 +56,19 @@ static Bytes stored(int w, int h, int pitch, int orientation, int alpha) {
     return b;
 }
 
-static bool make(const RgbaPicture& p, Bytes& out) {
+static bool make(const RgbaPicture& p, Bytes& out, int shown = 0) {
     std::vector<uint32_t> o(kOwnPictureSize / 4), work(kPictureWork / 4);
-    const bool ok = makeOwnPicture(p, (uint8_t*)o.data(), work.data());
+    const bool ok = makeOwnPicture(p, (uint8_t*)o.data(), work.data(), shown);
     out.assign((uint8_t*)o.data(), (uint8_t*)o.data() + kOwnPictureSize);
     return ok;
 }
 
-static const uint8_t* record(const Bytes& f, int which, const char* what) {
+static const uint8_t* record(const Bytes& f, int which, const char* what, int shown = 0) {
     const uint8_t* p = f.data() + (which ? kOwnPictureRecord : 0);
     OwnPictureHeader h;
     memcpy(&h, p, sizeof(h));
     const int w = which ? 480 : 960, t = which ? 272 : 544;
-    CHECK(!memcmp(h.magic, "SSPW", 4) && h.version == 1 && h.width == w && h.height == t && (int)h.stride == w,
+    CHECK(!memcmp(h.magic, "SSPW", 4) && h.version == 1 && h.shown == shown && h.width == w && h.height == t && (int)h.stride == w,
           "%s: picture %d's header is wrong", what, which);
     for (int i = 0; i < 256; i++) CHECK(p[16 + i * 4 + 3] == 255, "%s: colour %d isn't solid", what, i);
     return p + 16;
@@ -79,11 +79,16 @@ static const uint8_t* record(const Bytes& f, int which, const char* what) {
 // is always off. The limits come from a well-known maker of 256-colour pictures
 // (Pillow's, median cut and dithering): on this one its worst is 25 of 255 and
 // its average 0.67. This must do better than that: 16, and 0.65.
-static void compare(const Bytes& f, double upW, double upH, double bright, const char* what) {
+static void compare(const Bytes& f, double upW, double upH, double bright, const char* what, int shown = 0) {
     double cw = upW, ch = upH;
     if (cw * 544 > ch * 960) cw = ch * 960 / 544; else ch = cw * 544 / 960;
+    // A theme's shape: all of it from row 32 down, its first row above that.
+    const bool theme = !shown && themeShape((int)upW, (int)upH);
+    if (shown) cw = upW, ch = upH;  // all of it
+    if (theme) cw = upW, ch = upH * 544 / 512;
+    const double top = theme ? upH - ch : (upH - ch) / 2;
     for (int which = 0; which < 2; which++) {
-        const uint8_t* p = record(f, which, what);
+        const uint8_t* p = record(f, which, what, shown);
         const int w = which ? 480 : 960, h = which ? 272 : 544;
         double worst = 0, sum = 0;
         for (int by = 0; by < h; by += 8)
@@ -92,7 +97,7 @@ static void compare(const Bytes& f, double upW, double upH, double bright, const
                 for (int y = by; y < by + 8; y++)
                     for (int x = bx; x < bx + 8; x++) {
                         double c[3];
-                        colour(((upW - cw) / 2 + (x + 0.5) / w * cw) / upW, ((upH - ch) / 2 + (y + 0.5) / h * ch) / upH, c);
+                        colour(((upW - cw) / 2 + (x + 0.5) / w * cw) / upW, std::max(0.5 * ch / 544, top + (y + 0.5) / h * ch) / upH, c);
                         for (int i = 0; i < 3; i++) {
                             is[i] += p[p[1024 + y * w + x] * 4 + i] / 64.0;
                             want[i] += c[i] * bright / 64.0;
@@ -157,7 +162,8 @@ int main(int argc, char** argv) {
 
     int made = 0;
     char what[96];
-    const int sizes[][2] = {{960, 544}, {960, 720}, {1280, 960}, {480, 272}, {1000, 1000}, {544, 960}, {2592, 1944}, {3000, 700}};
+    const int sizes[][2] = {{960, 544}, {960, 720}, {1280, 960}, {480, 272}, {1000, 1000}, {544, 960}, {2592, 1944}, {3000, 700},
+                            {960, 512}, {512, 960}, {1920, 1024}, {1875, 1000}, {480, 256}, {937, 500}, {1920, 1080}, {1080, 1920}, {2340, 1080}, {967, 544}};
     for (const auto& s : sizes)
         for (int o = 0; o <= 8; o++) {
             if (made >= 18 && o != 1 && o != 6) continue;  // every way up at the first two sizes
@@ -168,6 +174,12 @@ int main(int argc, char** argv) {
             snprintf(what, sizeof(what), "%d x %d, orientation %d", s[0], s[1], o);
             CHECK(make(p, out), "%s: not made", what);
             compare(out, o >= 5 ? s[1] : s[0], o >= 5 ? s[0] : s[1], 1, what);
+            made++;
+            const int upW = o >= 5 ? s[1] : s[0], upH = o >= 5 ? s[0] : s[1], shown = wholeWidth(upW, upH);
+            if (!shown) continue;
+            snprintf(what, sizeof(what), "%d x %d, orientation %d, whole", s[0], s[1], o);
+            CHECK(make(p, out, shown), "%s: not made", what);
+            compare(out, upW, upH, 1, what, shown);
             made++;
         }
     // No alpha at all is solid; half see-through is over black.
@@ -195,6 +207,28 @@ int main(int argc, char** argv) {
     }
     darkBlue();
     made++;
+    // 960 x 512, a theme's own size: its pixels one for one, under the status bar, and
+    // no other usual shape taken for it.
+    {
+        Bytes b((size_t)960 * 512 * 4, 255), out;
+        for (int y = 0; y < 512; y++)
+            for (int x = 0; x < 960; x++)
+                for (int i = 0; i < 3; i++) b[((size_t)y * 960 + x) * 4 + i] = ((x / 8 + y / 8) & 1) ? 255 : 0;
+        const RgbaPicture p = {b.data(), 960, 512, 3840, 1};
+        CHECK(make(p, out), "960 x 512: not made");
+        const uint8_t* f = record(out, 0, "960 x 512");
+        int wrong = 0;
+        for (int y = 0; y < 544; y++)
+            for (int x = 0; x < 960; x++) wrong += f[f[1024 + y * 960 + x] * 4] != b[((size_t)std::max(0, y - 32) * 960 + x) * 4];
+        CHECK(!wrong, "960 x 512: %d pixels aren't where a theme's are", wrong);
+        made++;
+    }
+    const int others[][2] = {{960, 544}, {1920, 1080}, {1280, 720}, {960, 540}, {4032, 3024}, {1024, 512}, {2000, 1000}, {1366, 768}, {177, 100}, {512, 960}};
+    for (const auto& s : others) CHECK(!themeShape(s[0], s[1]), "%d x %d taken for a theme's shape", s[0], s[1]);
+    // Which are wider than the screen, and how wide.
+    const int wides[][3] = {{960, 544, 0}, {960, 545, 0}, {961, 544, 0}, {960, 512, 1020}, {1920, 1080, 967}, {1280, 720, 967}, {1024, 512, 1088}, {2340, 1080, 1179},
+                            {960, 720, 0}, {1080, 1920, 0}, {3000, 700, 0}, {16384, 1, 0}, {1, 16384, 0}, {0, 5, 0}, {5, 0, 0}};
+    for (const auto& s : wides) CHECK(wholeWidth(s[0], s[1]) == s[2], "%d x %d is %d wide, not %d", s[0], s[1], wholeWidth(s[0], s[1]), s[2]);
     // Sizes that make no sense.
     const uint8_t one[4] = {0, 0, 0, 0};
     const RgbaPicture bad[] = {{NULL, 1, 1, 4, 1}, {one, 0, 1, 4, 1}, {one, 1, -1, 4, 1}, {one, 1, 1, 3, 1}, {one, 20000, 1, 80000, 1}};

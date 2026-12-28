@@ -11,10 +11,13 @@
 #include <string.h>
 
 #include <string>
+#include <atomic>
+#include <thread>
 #include <vector>
 
 #include "home_picture_read.h"
 #include "home_wave.h"
+#include "picture_p8.h"
 
 typedef std::vector<uint8_t> Bytes;
 
@@ -54,6 +57,14 @@ static void want(bool ok, const char* what) {
 static uint32_t seed = 1;
 static uint32_t rnd() { return (seed = seed * 1664525u + 1013904223u) >> 8; }
 
+static int convert(Bytes& in, const HomePage& pg, Bytes& out, int (*idle)(void*) = NULL) {
+    uint8_t* work = (uint8_t*)malloc(kHomeConvertWork);
+    HomeFile f = {fileRead, &in};
+    HomeOut o = {outWrite, fileRead, &out};
+    const int r = homeConvert(f, pg, o, work, idle, NULL);
+    free(work);
+    return r;
+}
 static int make(Bytes& in, const HomePage& pg, Bytes& out) {
     // Exactly the working memory it asks for, so a byte past it is seen.
     uint8_t* work = (uint8_t*)malloc(kHomeMakeWork);
@@ -61,7 +72,7 @@ static int make(Bytes& in, const HomePage& pg, Bytes& out) {
     HomeOut o = {outWrite, fileRead, &out};
     const int r = homeMake(f, pg, o, work, NULL, NULL);
     free(work);
-    return r;
+    return r == kHomeConvert ? convert(in, pg, out) : r;
 }
 static const uint8_t* at(const Bytes& o, bool small, int x, int y) {
     const uint32_t s = small ? 1040 + 960 * 544 : 0;
@@ -115,15 +126,15 @@ static std::string titled(Bytes& db, const char* picture, int language, int room
 // A small picture: which source, then how far its parts are from Sony's.
 static SmallSize g_small;  // of the last one
 static int thumb(int kind, int wave, Bytes& in, Bytes& out, int (*idle)(void*) = NULL) {
-    uint8_t *work = (uint8_t*)malloc(kThumbWork), *to = (uint8_t*)malloc(kSmallRoom);
-    memset(to, 0, kSmallRoom);
+    uint8_t *work = (uint8_t*)malloc(kThumbWork), *to = (uint8_t*)malloc(kThumbSize);
+    memset(to, 0, kThumbSize);
     g_small = {kThumbW, kThumbH};
     HomeFile f = {fileRead, &in};
     const int r = kind == 0   ? thumbWave(wave, to, work, idle, NULL)
-                  : kind == 1 ? smallCopy(f, to, &g_small)
+                  : kind == 1 ? thumbPhoto(f, to, work, idle, NULL, g_small)
                   : kind == 3 ? thumbImage(f, to, work, idle, NULL)
                               : smallTexture(f, (uint32_t)in.size(), 0xCA707736, to, &g_small, work);
-    out.assign(to, to + kSmallRoom);
+    out.assign(to, to + kThumbSize);
     free(work);
     free(to);
     return r;
@@ -137,7 +148,7 @@ static float thumbFarthest(const Bytes& o, const uint8_t* sony) {
             for (int y = j * high / 4; y * 4 < (j + 1) * high; y++) {
                 const float in = (y * 4 < j * high || (y + 1) * 4 > (j + 1) * high) ? 0.5f : 1;
                 for (int x = 0; x < w; x++)
-                    for (int k = 0; k < 3; k++) s[k] += in * o[o[1024 + y * wide + i * w + x] * 4 + k];
+                    for (int k = 0; k < 3; k++) s[k] += in * o[(y * wide + i * w + x) * 4 + k];
             }
             for (int k = 0; k < 3; k++) {
                 const float d = s[k] / (w * high / 4.0f) - sony[(j * 8 + i) * 3 + k];
@@ -187,13 +198,13 @@ static Bytes repacked(Bytes db, const std::string& theme, const char* name, int 
     }
     return db;
 }
-// A picture file at Sony's size for a package image: 226 x 128, 232 bytes a row.
+// A picture file at Sony's size for a box: 226 x 128 in full colour, 232 pixels a row.
 static bool g_past;  // one wrote past its room
 static int small226(Bytes& in, Bytes& out, SmallSize is = {226, 128}, int (*idle)(void*) = NULL) {
-    std::vector<uint8_t> work(kThumbWork), to(1024 + 232 * 128 + 16, 0xA5);
+    std::vector<uint8_t> work(kThumbWork), to(232 * 128 * 4 + 16, 0xA5);
     HomeFile f = {fileRead, &in};
     const int r = thumbImage(f, to.data(), work.data(), idle, NULL, is);
-    for (size_t i = 1024 + 232 * 128; i < to.size(); i++) g_past |= to[i] != 0xA5;
+    for (size_t i = 232 * 128 * 4; i < to.size(); i++) g_past |= to[i] != 0xA5;
     out.assign(to.begin(), to.end() - 16);
     return r;
 }
@@ -235,6 +246,17 @@ int main(int argc, char** argv) {
         }
     for (int i = 0; same && i < 256; i++) same = near(&out[16 + i * 4], i, 255 - i, (i * 7) & 255, 0);
     want(same, "theme.png: every pixel and colour as in the theme, 32 rows down");
+    // One converter for the home screen's picture and for a picked photo: the same
+    // 960 x 512 picture through both is the same file, to the byte.
+    {
+        std::vector<uint32_t> rgba(960 * 512), photo(kHomeFileSize / 4), work(kPictureWork / 4);
+        for (int i = 0; i < 960 * 512; i++) memcpy(&rgba[i], &out[16 + out[1040 + 32 * 960 + i] * 4], 4);
+        const RgbaPicture in = {(const uint8_t*)rgba.data(), 960, 512, 3840, 1};
+        Bytes home(kHomeFileSize);
+        want(makeOwnPicture(in, (uint8_t*)photo.data(), work.data()) && convert(theme, none, home) == 0 && !memcmp(home.data(), photo.data(), kHomeFileSize),
+             "the home screen's picture and a photo: the same converter, the same file");
+        want(convert(theme, none, home, stopNow) == -5, "and it stops when told");
+    }
     Bytes colour = load(dir + "/colour.png");
     bool ok = make(colour, none, out) == 0 && heads(out);
     // 300 x 200 fills 960 x 512 by its width: 3.2 times, rows 20 to 180.
@@ -318,7 +340,7 @@ int main(int argc, char** argv) {
             int s[3] = {0, 0, 0};
             for (int j = -4; j < 4; j++)
                 for (int i = -4; i < 4; i++)
-                    for (int k = 0; k < 3; k++) s[k] += little[little[1024 + (y + j) * kThumbW + x + i] * 4 + k];
+                    for (int k = 0; k < 3; k++) s[k] += little[((y + j) * kThumbW + x + i) * 4 + k];
             const int r = (int)(x * 300.0 / kThumbW * 255 / 299), g = (int)((over + y * (double)part300 / kThumbH) * 255 / 199);
             ok = abs(s[0] / 64 - r) <= 8 && abs(s[1] / 64 - g) <= 8 && abs(s[2] / 64 - 128) <= 8;
         }
@@ -334,18 +356,51 @@ int main(int argc, char** argv) {
             int s[3] = {0, 0, 0};
             for (int j = -4; j < 4; j++)
                 for (int i = -4; i < 4; i++)
-                    for (int k = 0; k < 3; k++) s[k] += little[little[1024 + (y + j) * 232 + x + i] * 4 + k];
+                    for (int k = 0; k < 3; k++) s[k] += little[((y + j) * 232 + x + i) * 4 + k];
             ok = abs(s[0] / 64 - (int)(x * 300.0 / 226 * 255 / 299)) <= 8 && abs(s[1] / 64 - (int)((over226 + y * (double)part226 / 128) * 255 / 199)) <= 8 &&
                  abs(s[2] / 64 - 128) <= 8;
         }
     for (int y = 0; ok && y < 128; y++)
-        for (int x = 226; ok && x < 232; x++) ok = little[1024 + y * 232 + x] == little[1024 + y * 232 + 225];
+        for (int x = 226; ok && x < 232; x++) ok = !memcmp(&little[(y * 232 + x) * 4], &little[(y * 232 + 225) * 4], 4);
     want(ok, "a package image: 226 x 128, the middle of it, its rows filled up");
     ok = small226(theme, little) == 0 && small226(dds, little) == 0 && small226(alpha, little) == 0 && small226(grey, little) == 0;
     Bytes half(colour.begin(), colour.begin() + colour.size() / 2), empty;
     want(ok && small226(half, little) < 0 && small226(empty, little) < 0 && small226(db, little) == -2 && small226(colour, little, {226, 128}, stopNow) == -5 &&
              small226(colour, little, {361, 128}) == -2 && small226(colour, little, {226, 0}) == -2,
          "a package image: any kind and size; cut short, empty, another file, stopped: refused");
+    // One made before made smaller still: the same as from the file.
+    {
+        Bytes made, from;
+        ok = thumb(3, 0, colour, made) == 0 && small226(colour, from) == 0;
+        std::vector<uint8_t> work(kThumbWork), to(232 * 128 * 4);
+        ok = ok && thumbSmaller(made.data(), {kThumbW, kThumbH}, false, to.data(), work.data(), NULL, NULL, {226, 128}) == 0;
+        double off = 0;
+        for (size_t i = 0; i < to.size(); i++) off += abs(to[i] - from[i]) / (double)to.size();
+        want(ok && off < 1 && thumbSmaller(made.data(), {120, 68}, false, to.data(), work.data(), NULL, NULL, {226, 128}) == -2, "one made before made smaller, never made bigger");
+        // And Sony's blue as the page has it: 120 x 68, smaller than the box, so at its own size.
+        for (const char* file : {"/texture.rco", "/texture_rows.rco"}) {
+            Bytes rco = load(dir + file);
+            std::vector<uint8_t> blue(kThumbSize);
+            HomeFile f = {fileRead, &rco};
+            SmallSize is = {0, 0};
+            ok = thumbTexture(f, (uint32_t)rco.size(), 0xCA707736, blue.data(), &is, work.data(), NULL, NULL) == 0 && is.w == 120 && is.h == 68;
+            for (int y = 0; ok && y < 68; y++)
+                for (int x = 0; ok && x < 120; x++) {
+                    const uint8_t* c = &blue[(y * 120 + x) * 4];
+                    ok = abs(c[0] - x * 2) <= 1 && abs(c[1] - (255 - x * 2)) <= 1 && c[3] == 255;
+                }
+            want(ok, "Default's: Sony's blue at its own size, smaller than the box");
+        }
+    }
+    // Settings can be at two at once, each on a thread of its own: each reads its own.
+    {
+        Bytes one, two, got[2];
+        std::atomic<bool> same(small226(colour, one) == 0 && small226(alpha, two) == 0 && one != two);
+        std::thread other([&] { for (int i = 0; i < 20; i++) if (small226(alpha, got[1]) || got[1] != two) same = false; });
+        for (int i = 0; i < 20; i++) if (small226(colour, got[0]) || got[0] != one) same = false;
+        other.join();
+        want(same.load(), "two pictures at once: each its own");
+    }
     want(makeWave(-1, out, NULL) == -2 && makeWave(31, out, NULL) == -2, "waves -1 and 31: refused");
     want(makeWave(0, out, stopNow) == -5, "a wave: stops when told");
 

@@ -17,8 +17,14 @@
 
 namespace {
 
-const int kIn = 32 * 1024, kOut = 16 * 1024, kChunks = 4096;
-static_assert(kIn + kOut + kChunks * 4 == M4A_WORK, "the working memory's three parts");
+// The working memory's parts: read into, written from, the chunks' places, the
+// frames' sizes. Whole pieces of kPiece are read and written, at a multiple of it in
+// the file, as the card likes them.
+const int kChunks = 4096, kSizes = 32768, kPiece = 16 * 1024;
+const int kIn = 32 * 1024, kOut = 16 * 1024;
+const int kInFast = 64 * 1024, kOutFast = 64 * 1024;
+static_assert(kIn + kOut + kChunks * 4 == M4A_WORK, "three parts");
+static_assert(kInFast + kOutFast + kChunks * 4 + kSizes * 2 == M4A_WORK_FAST, "and four");
 const int kLongest = 8191;  // an ADTS frame's, its header with it
 const uint32_t kMaxFrames = 4000000;  // a day at 48 kHz: the times still fit in 32 bits
 const uint32_t kMaxCover = 1024 * 1024;
@@ -28,7 +34,7 @@ const uint32_t kRates[12] = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22
 struct Frames {
     SceUID fd;
     uint8_t* buf;
-    int len, pos;
+    int cap, len, pos;
     bool end, failed;
     uint32_t key;      // what every frame's header says the same, 0 before the first
     uint32_t skipped;  // bytes in no frame
@@ -60,8 +66,8 @@ bool nextFrame(Frames& f, const uint8_t*& data, int& size) {
             f.len -= f.pos;
             sceClibMemmove(f.buf, f.buf + f.pos, f.len);
             f.pos = 0;
-            while (!f.end && f.len < kIn) {
-                const int got = sceIoRead(f.fd, f.buf + f.len, kIn - f.len);
+            while (!f.end && f.cap - f.len >= kPiece) {
+                const int got = sceIoRead(f.fd, f.buf + f.len, (f.cap - f.len) / kPiece * kPiece);
                 if (got < 0) {
                     f.failed = true;
                     return false;
@@ -97,7 +103,7 @@ bool nextFrame(Frames& f, const uint8_t*& data, int& size) {
 struct Out {
     SceUID fd;
     uint8_t* buf;
-    int n;
+    int cap, n;
     uint32_t written;
     bool failed;
 };
@@ -110,12 +116,12 @@ void bytes(Out& o, const void* p, int n) {
     const uint8_t* s = (const uint8_t*)p;
     o.written += n;
     while (n > 0 && !o.failed) {
-        const int part = n < kOut - o.n ? n : kOut - o.n;
+        const int part = n < o.cap - o.n ? n : o.cap - o.n;
         sceClibMemcpy(o.buf + o.n, s, part);
         o.n += part;
         s += part;
         n -= part;
-        if (o.n == kOut) flush(o);
+        if (o.n == o.cap) flush(o);
     }
 }
 void u32(Out& o, uint32_t v) {
@@ -179,12 +185,16 @@ SceUID openCover(const char* path, uint32_t& size) {
 }
 
 M4aResult make(Frames& f, SceUID coverFd, uint32_t created, const M4aTags& tags, const char* path, uint8_t* work,
-               M4aInfo& info) {
+               bool fast, M4aInfo& info) {
+    const int in = fast ? kInFast : kIn, outCap = fast ? kOutFast : kOut;
+    uint32_t* const at = (uint32_t*)(work + in + outCap);
+    uint16_t* const sizes = fast ? (uint16_t*)(at + kChunks) : NULL;
     // First: how many frames, how much sound, and where each chunk of them starts.
     const uint8_t* data;
     int size;
     uint32_t total = 0, longest = 0;
     while (nextFrame(f, data, size)) {
+        if (sizes && info.frames < (uint32_t)kSizes) sizes[info.frames] = (uint16_t)size;
         info.frames++;
         total += size;
         if ((uint32_t)size > longest) longest = size;
@@ -217,8 +227,8 @@ M4aResult make(Frames& f, SceUID coverFd, uint32_t created, const M4aTags& tags,
     const uint32_t meta = 12 + 33 + ilst, udta = 8 + meta, moov = 8 + 108 + trak + udta;
     const uint32_t soundAt = 32 + moov + 8;
 
-    Out o = {-1, work + kIn, 0, 0, false};
-    uint32_t* const at = (uint32_t*)(work + kIn + kOut);
+    const bool kept = sizes && info.frames <= (uint32_t)kSizes;
+    Out o = {-1, work + in, outCap, 0, 0, false};
     o.fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     if (o.fd < 0) return M4A_FILE;
 
@@ -301,12 +311,13 @@ M4aResult make(Frames& f, SceUID coverFd, uint32_t created, const M4aTags& tags,
     u32(o, info.frames);
     // Second: every frame's size, and where each chunk starts.
     uint32_t n = 0, sum = 0;
-    bool same = rewind(f);
-    while (same && !o.failed && nextFrame(f, data, size)) {
+    bool same = kept || rewind(f);
+    while (same && !o.failed && (kept ? n < info.frames : nextFrame(f, data, size))) {
         if (n == info.frames) {
             same = false;
             break;
         }
+        if (kept) size = sizes[n];
         if (n % inChunk == 0) at[n / inChunk] = soundAt + sum;
         u32(o, size);
         n++;
@@ -343,10 +354,12 @@ M4aResult make(Frames& f, SceUID coverFd, uint32_t created, const M4aTags& tags,
         same = same && o.written == soundAt && rewind(f);
     }
     // Third: the sound.
-    sum = 0;
+    n = sum = 0;
     while (same && !o.failed && nextFrame(f, data, size)) {
         sum += size;
         if (sum > total) break;
+        if (kept) same = n < info.frames && sizes[n] == size;  // (or the file changed meanwhile)
+        n++;
         bytes(o, data, size);
     }
     flush(o);
@@ -358,18 +371,20 @@ M4aResult make(Frames& f, SceUID coverFd, uint32_t created, const M4aTags& tags,
 }  // namespace
 
 M4aResult makeM4a(const char* aac, const char* cover, const M4aTags& tags, const char* out, uint8_t* work,
-                  M4aInfo* info) {
+                  int workSize, M4aInfo* info) {
     sceClibMemset(info, 0, sizeof(*info));
     Frames f;
     sceClibMemset(&f, 0, sizeof(f));
     f.fd = sceIoOpen(aac, SCE_O_RDONLY, 0);
     if (f.fd < 0) return M4A_FILE;
+    const bool fast = workSize >= M4A_WORK_FAST;
     f.buf = work;
+    f.cap = fast ? kInFast : kIn;
     SceIoStat st;
     sceClibMemset(&st, 0, sizeof(st));
     sceIoGetstat(aac, &st);
     const SceUID coverFd = openCover(cover, info->cover);
-    const M4aResult r = make(f, coverFd, since1904(st.st_mtime), tags, out, work, *info);
+    const M4aResult r = make(f, coverFd, since1904(st.st_mtime), tags, out, work, fast, *info);
     if (coverFd >= 0) sceIoClose(coverFd);
     sceIoClose(f.fd);
     return r;

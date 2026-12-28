@@ -21,16 +21,17 @@ struct Settings {
     int backButton;     // a hold of the back button peels, 0 or 1
     int wallpaper;      // WALLPAPER_*
     int primaryPanel;   // PRIMARY_*: which one is in the primary place when both show
+    int peelZoom;       // Sony's zoom once the start screen is peeled, 0 or 1 (0: it stays still)
 };
 
 // ── The file (no system calls: settings_file.cpp, tested on the host) ───────
 // The settings in the registry's way: a key each, by number.
-const int kSettings = 6;
+const int kSettings = 7;
 const char* settingsKey(int i);
 int* settingsField(Settings& s, int i);
 // As they are with no file, or for a value that is missing or can't be: the
 // standard glass, both panels, the notifications the primary one, the button
-// peel, and Sony's own wallpaper.
+// peel, Sony's zoom, and Sony's own wallpaper.
 void settingsDefaults(Settings& s);
 void settingsParse(Settings& s, const char* text, int len);
 bool settingsValid(int i, int value);
@@ -51,6 +52,7 @@ float settingsGlass();  // the dark's alpha
 bool settingsMusic();
 bool settingsNotifications();
 bool settingsBackButton();
+bool settingsPeelZoom();
 bool settingsMusicFirst();  // the music is the primary panel
 int settingsWallpaper();  // WALLPAPER_*
 

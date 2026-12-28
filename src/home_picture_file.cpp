@@ -29,7 +29,7 @@ extern "C" int ssm_sceKernelGetMemBlockBase(SceUID uid, void** base);
 
 namespace {
 
-const int kMemUserRw = 0x0C20D060;
+const int kMemUserRw = 0x0C20D060, kMemVideoRw = 0x09408060;
 const char kAppDb[] = "ur0:shell/db/app.db";
 const char kFrom[] = HOME_PICTURE_FROM;
 const int kPagesMost = 10;  // of the home screen
@@ -88,6 +88,8 @@ struct Block {
     uint8_t* base;
     explicit Block(uint32_t n) : uid(-1), base(NULL) {
         uid = ssm_sceKernelAllocMemBlock("StartScreenPlusHome", kMemUserRw, (n + 0xFFF) & ~0xFFFu, NULL);
+        // SceShell can be short of main memory where it isn't of the GPU's (slower).
+        if (uid < 0) uid = ssm_sceKernelAllocMemBlock("StartScreenPlusHome", kMemVideoRw, (n + 0x3FFFF) & ~0x3FFFFu, NULL);
         if (uid >= 0 && ssm_sceKernelGetMemBlockBase(uid, (void**)&base) < 0) base = NULL;
     }
     ~Block() {
@@ -101,6 +103,8 @@ char g_line[kHomeLine], g_had[kHomeLine], g_now[kHomeLine];
 // After the line when no file could be made from it.
 const char kNone[] = "\nnone";
 
+// It begins with 1, or for a picture with 2: those are made by the photos' converter
+// since 2.1 (or go in as they are), and one made before is made again.
 // False when the picture isn't there (its card not in, or not yet).
 bool describe(const HomePage& p, char* line) {
     sceClibMemset(line, 0, kHomeLine);
@@ -113,7 +117,7 @@ bool describe(const HomePage& p, char* line) {
     sceClibMemset(&st, 0, sizeof(st));
     if (sceIoGetstat(p.path, &st) < 0) return false;
     const SceDateTime& t = st.st_mtime;
-    sceClibSnprintf(line, kHomeLine, "1 %s %dx%d %u bytes %04d-%02d-%02d %02d:%02d:%02d", p.path, p.imageWidth,
+    sceClibSnprintf(line, kHomeLine, "2 %s %dx%d %u bytes %04d-%02d-%02d %02d:%02d:%02d", p.path, p.imageWidth,
                     p.imageHeight, (unsigned)st.st_size, t.year, t.month, t.day, t.hour, t.minute, t.second);
     return true;
 }
@@ -140,7 +144,7 @@ bool lineOf(const char* line, const HomePage& p) {
     if (p.path[0]) sceClibSnprintf(start, sizeof(start), "1 %s ", p.path);
     else sceClibSnprintf(start, sizeof(start), "1 wave %d", p.wave);
     const int n = (int)sceClibStrnlen(start, sizeof(start));
-    return !sceClibStrncmp(line, start, n) && (p.path[0] || !line[n]);
+    return line[0] && !sceClibStrncmp(line + 1, start + 1, n - 1) && (p.path[0] || !line[n]);
 }
 
 // ── The file ────────────────────────────────────────────────────────────────
@@ -166,9 +170,9 @@ int putThere(const char* half) {
     return -4;
 }
 
-int writeHalf(const HomeMaker& who, const HomePage& p) {
-    const bool wave = !p.path[0];
-    const uint32_t work = wave ? kHomeWaveWork : kHomeMakeWork;
+typedef int (*MakeFn)(const HomeFile& in, const HomePage& page, const HomeOut& out, uint8_t* work, int (*idle)(void*), void* arg);
+int writeWith(const HomeMaker& who, const HomePage& p, MakeFn make, uint32_t work) {
+    const bool wave = !make;
     Block mem(work + kGather);
     if (!mem.base) return -10;  // short of memory: tried again later
     File in = {wave ? -1 : sceIoOpen(p.path, SCE_O_RDONLY, 0)};
@@ -180,12 +184,18 @@ int writeHalf(const HomeMaker& who, const HomePage& p) {
         Going going = {&who, 0};
         const HomeFile from = {readAt, &in};
         const HomeOut to = {writeAt, readBack, &g};
-        rc = wave ? homeMakeWave(p.wave, to, mem.base, keepGoing, &going) : homeMake(from, p, to, mem.base, keepGoing, &going);
+        rc = wave ? homeMakeWave(p.wave, to, mem.base, keepGoing, &going) : make(from, p, to, mem.base, keepGoing, &going);
         if (!rc && g.flush() < 0) rc = -4;
         if (sceIoClose(g.fd) < 0 && !rc) rc = -4;
     }
     if (in.fd >= 0) sceIoClose(in.fd);
     return rc;
+}
+
+int writeHalf(const HomeMaker& who, const HomePage& p) {
+    if (!p.path[0]) return writeWith(who, p, NULL, kHomeWaveWork);
+    const int rc = writeWith(who, p, homeMake, kHomeMakeWork);
+    return rc == kHomeConvert ? writeWith(who, p, homeConvert, kHomeConvertWork) : rc;
 }
 
 // What happened last, so each thing is logged once.
@@ -289,15 +299,17 @@ bool homeBoxSame(const HomeBox& a, const HomeBox& b) {
     return !sceClibStrncmp(a.line, b.line, kHomeLine) && !sceClibStrncmp(a.packageLine, b.packageLine, kHomeLine);
 }
 
-int homeBoxRead(const char* line, uint8_t* out, SmallSize* is) {
+int homeBoxRead(const char* line, uint8_t* out, SmallSize* is, uint8_t* work, int (*idle)(void*), void* arg) {
     static char had[kHomeLine];
     readLine(had, sizeof(had));
     if (madeFrom(line, had)) {
         if (had[sceClibStrnlen(line, kHomeLine)]) return -2;  // none could be made
         File f = {sceIoOpen(HOME_PICTURE_FILE, SCE_O_RDONLY, 0)};
-        const int rc = f.fd < 0 ? f.fd : smallCopy({readAt, &f}, out, is);
+        // A picture is under the status bar, a wave behind it too.
+        *is = {kThumbW, kThumbH};
+        const int rc = f.fd < 0 ? f.fd : thumbPhoto({readAt, &f}, out, work, idle, arg, *is, sceClibStrncmp(line, "1 wave", 6) != 0);
         if (f.fd >= 0) sceIoClose(f.fd);
-        if (!rc) return 0;
+        if (!rc || rc == -5) return rc;
     }
     const SceUID fd = sceIoOpen(HOME_BOX_FILE, SCE_O_RDONLY, 0);
     if (fd < 0) return 1;

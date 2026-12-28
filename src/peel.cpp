@@ -30,9 +30,9 @@
  * Once peeled, PAF hides the page turn in 600 ms: it comes 200 nearer in the
  * first 300 (all of it, the picture behind too: 24% bigger) and fades from 270
  * to 570 (libpaf 0x1016E2, the same on every firmware). Under it is Sony's page
- * with the same blue (wallpaper_passcode.cpp): with a picture on both, it was seen
- * twice, big and at its size. Then its coming nearer is taken away (still) and
- * it only fades. Showing a page turn again starts from its own place (0x1013D6),
+ * with the same blue (wallpaper_passcode.cpp): with a picture on both, it is seen
+ * twice, big and at its size. With Peel Zoom off its coming nearer is taken away
+ * (still) and it only fades. Showing a page turn again starts from its own place (0x1013D6),
  * whatever this left.
  *
  * Ours: the keycode is given only while the back button is up and nothing
@@ -316,7 +316,7 @@ char g_turnMarkerMem[4][sizeof(TurnMarker)] __attribute__((aligned(8)));
 bool g_moving;
 SceInt64 g_moveSince, g_moveEnds;  // g_moveEnds: 0 while the finger or button still leads
 float g_restZ;                     // how near the page was before it began
-bool g_peeled;                     // peeled, over the same picture: kept where it is
+bool g_peeled;                     // peeled, with Peel Zoom off: kept where it is
 int g_kept, g_nearest;             // times it was put back, and how near it had come at most
 
 void moveBegins() {
@@ -330,7 +330,13 @@ void moveBegins() {
     logHold(LOG_PEEL, true);
 }
 // Sony's animation still runs after the event: the lines wait for it too.
-void moveEnds() { g_moveEnds = sceKernelGetProcessTimeWide() + 700000; }
+// (A slow finger's peel can have been given up on by now: it is followed again.)
+void moveEnds() {
+    g_moveSince = sceKernelGetProcessTimeWide();
+    g_moveEnds = g_moveSince + 700000;
+    if (!g_moving) logHold(LOG_PEEL, true);
+    g_moving = true;
+}
 
 // Before it is drawn any nearer, and again if PAF moves it after.
 void still() {
@@ -351,7 +357,7 @@ void moveTick() {
     // Over, or 5 s with no end seen: never left holding the log.
     if ((g_moveEnds && now > g_moveEnds) || now - g_moveSince > 5000000) {
         g_moving = false;
-        if (g_peeled) logLine("peel: over the same picture, kept still (put back %d times, at most %d of 200 nearer)", g_kept, g_nearest);
+        if (g_peeled) logLine("peel: Peel Zoom is off, kept still (put back %d times, at most %d of 200 nearer)", g_kept, g_nearest);
         g_peeled = false;
         logHold(LOG_PEEL, false);
     }
@@ -367,7 +373,7 @@ void onTurnEvent(int32_t id, paf::ui::Handler*, paf::ui::Event*, void*) {
         break;
     case 3:
         moveEnds();
-        g_peeled = wallpaperStays();
+        g_peeled = !settingsPeelZoom();
         g_kept = g_nearest = 0;
         still();
         if (button) logLine("peel: peeled by the button after %d ms: Sony unlocks (passcode screen if set)", ms);

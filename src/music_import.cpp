@@ -10,11 +10,13 @@
  * The download stays as it is, in its app.
  *
  * The app's list is looked at a minute after the Vita starts, when the card has
- * less to do, and every few seconds while the app is open (its date and size,
+ * less to do, and every second while the app is open (its date and size,
  * nothing more, until they change): only the app changes it. With the app
  * closed and nothing waiting, the card is left alone. One song at a time, the
- * oldest first, on a thread of the lowest priority, and not while a game or
- * another app runs, nor on a low battery.
+ * oldest first, and not while a game or another app runs, nor on a low battery.
+ * The part of an app that works in the background isn't in the way. The thread
+ * has the lowest priority, and SceShell's ordinary one while it adds a song: at
+ * the lowest it waits for the card far longer than the card takes.
  *
  * What was added is listed in LIST_PATH, 16 bytes a song, written before Sony
  * is asked and again after:
@@ -80,8 +82,10 @@ const int kNotThere = (int)0x80010002;  // no such file
 const int kIdLength = 11;
 const int kMaxSongs = 4096;  // listed (64 KB in memory while a song is added)
 const int kLook = 3;         // seconds between looks
+const int kLookOpen = 1;     // and with one of the apps open
 const int kFirstLook = 60;   // and until the first one
 const int kTries = 3;
+const int kLowest = 191, kOrdinary = 0x10000100;  // thread priorities
 
 // ── Sony's export, looked up when needed ───────────────────────────────────
 struct SonyFn {
@@ -117,11 +121,19 @@ bool find(SonyFn& f) {
 // ── When, and when not to ──────────────────────────────────────────────────
 // What is there, running or waiting behind the LiveArea: one of the apps above,
 // and a game or any other app (the Vita's own, NPXS..., are all right), which
-// gets the memory card and the processor to itself.
+// gets the memory card and the processor to itself. Sony's name for an app's
+// background part is its category, gdd (gpd in a patch).
 struct Running {
     bool app, other;
 };
 char g_inTheWay[32];  // the other's title ID, for the log
+char g_category[8];   // and its category
+char g_behind[32];    // a background part's title ID, for the log
+bool isBackground(SceUID pid) {
+    sceClibMemset(g_category, 0, sizeof(g_category));
+    if (sceAppMgrAppParamGetString(pid, SCE_APPMGR_APP_PARAM_CATEGORY, g_category, 4) < 0) g_category[0] = 0;
+    return g_category[0] == 'g' && (g_category[1] == 'd' || g_category[1] == 'p') && g_category[2] == 'd';
+}
 Running whatRuns() {
     Running r = {false, false};
     SceInt32 ids[16];
@@ -135,6 +147,10 @@ Running whatRuns() {
         for (int k = 0; k < kAppCount; k++) one = one || !sceClibStrncmp(title, kApps[k].titleId, sizeof(title));
         r.app = r.app || one;
         if (one || r.other || !sceClibStrncmp(title, "NPXS", 4)) continue;
+        if (isBackground(pid)) {
+            sceClibMemcpy(g_behind, title, sizeof(g_behind));
+            continue;
+        }
         sceClibMemcpy(g_inTheWay, title, sizeof(g_inTheWay));
         r.other = true;
     }
@@ -148,6 +164,15 @@ bool notNow() {
 // Sony's export asks before each 16 KB it reads.
 int g_asked;
 int cancelIf(void*) { return ++g_asked % 16 == 0 && notNow(); }
+
+// For the log: when Sony's service had its first piece of the song, and its last
+// (Sony says 90 then); the rest is the Music app's list.
+SceInt64 g_firstPiece, g_lastPiece;
+void progress(void*, int percent) {
+    const SceInt64 now = sceKernelGetProcessTimeWide();
+    if (!g_firstPiece) g_firstPiece = now;
+    if (percent >= 90 && !g_lastPiece) g_lastPiece = now;
+}
 
 // ── The app's list ─────────────────────────────────────────────────────────
 struct Song {
@@ -544,6 +569,7 @@ enum Result {
     SONG_LATER  // not now: tried again after a while
 };
 
+int g_workSize = M4A_WORK;  // the memory at work
 Result addSong(uint8_t* work) {
     const Song& s = g_oldest;
     const MusicApp& app = kApps[g_list.waitingApp];
@@ -593,7 +619,8 @@ Result addSong(uint8_t* work) {
     tempPath(s, path, sizeof(path));
     M4aTags tags = {s.title[0] ? s.title : s.id, s.artist, s.album};
     M4aInfo info;
-    const M4aResult made = makeM4a(aac, cover, tags, path, work, &info);
+    const SceInt64 from = sceKernelGetProcessTimeWide();
+    const M4aResult made = makeM4a(aac, cover, tags, path, work, g_workSize, &info);
     if (made != M4A_DONE) {
         sceIoRemove(path);
         logLine("music app: \"%s\" from %s: %s (%u frames, %u bytes over)", s.title, app.name,
@@ -608,6 +635,7 @@ Result addSong(uint8_t* work) {
         sceIoRemove(path);
         return SONG_LATER;
     }
+    const SceInt64 madeAt = sceKernelGetProcessTimeWide();
     char where[256];
     where[0] = 0;
     int rc = EXPORT_NOT_READY;
@@ -615,7 +643,8 @@ Result addSong(uint8_t* work) {
     if (loaded >= 0 && find(g_export)) {
         static const uint32_t param[128 / 4] = {0};  // nothing in it yet, Sony's own check says
         g_asked = 0;
-        rc = ((ExportFn)g_export.fn)(path, param, work, cancelIf, NULL, NULL, where, sizeof(where));
+        g_firstPiece = g_lastPiece = 0;
+        rc = ((ExportFn)g_export.fn)(path, param, work, cancelIf, progress, NULL, where, sizeof(where));
         where[sizeof(where) - 1] = 0;
     } else {
         logLine("music app: Sony's export not there (0x%08X)", (unsigned)loaded);
@@ -623,7 +652,11 @@ Result addSong(uint8_t* work) {
     if (loaded >= 0) sceSysmoduleUnloadModuleInternal(kExportModule);
     g_export.fn = 0;  // (it may be somewhere else the next time)
     sceIoRemove(path);
-    if (rc >= 0) logLine("music app: \"%s\" added (%s)", s.title, where);
+    if (rc >= 0)
+        logLine("music app: \"%s\" added (%s; %u KB: made %d ms, Sony's service %d, copied %d, listed %d%s%s)", s.title,
+                where, (unsigned)(info.size / 1024), (int)((madeAt - from) / 1000), (int)((g_firstPiece - madeAt) / 1000),
+                (int)((g_lastPiece - g_firstPiece) / 1000), (int)((sceKernelGetProcessTimeWide() - g_lastPiece) / 1000),
+                g_behind[0] ? "; behind: " : "", g_behind);
     else logLine("music app: \"%s\" NOT added (0x%08X)", s.title, (unsigned)rc);
     if (rc >= 0) {
         a.state = ADDED;
@@ -716,8 +749,9 @@ int importThread(SceSize, void*) {
     int wait = kFirstLook;  // seconds until the next try
     int next = kLook;       // and after that one
     for (;;) {
-        sceKernelDelayThread(kLook * 1000 * 1000);
-        if (wait > 0) wait -= kLook;
+        const int nap = wasOpen ? kLookOpen : kLook;
+        sceKernelDelayThread(nap * 1000 * 1000);
+        if (wait > 0) wait -= nap;
         const bool open = whatRuns().app;
         const bool mayChange = open || wasOpen;  // (once more after it has closed)
         wasOpen = open;
@@ -731,7 +765,9 @@ int importThread(SceSize, void*) {
         const bool changed = sceClibMemcmp(now, tried, sizeof(now)) != 0;
         if (wait > 0 && !changed) continue;
         if (notNow()) {
-            if (!told) logLine("music app: new downloads wait (%s)", g_inTheWay[0] ? g_inTheWay : "low battery");
+            if (!told)
+                logLine("music app: new downloads wait (%s %s)", g_inTheWay[0] ? g_inTheWay : "low battery",
+                        g_inTheWay[0] ? g_category : "");
             told = true;
             continue;
         }
@@ -739,14 +775,21 @@ int importThread(SceSize, void*) {
         if (changed) next = kLook;
         sceClibMemcpy(tried, now, sizeof(now));
         void* base = NULL;
-        const int size = M4A_WORK + kMaxSongs * 16;
-        const SceUID uid = ssm_sceKernelAllocMemBlock("StartScreenPlusMusic", kMemUserRw, size, NULL);
+        // (the smaller when SceShell hasn't as much left)
+        g_workSize = M4A_WORK_FAST;
+        SceUID uid = ssm_sceKernelAllocMemBlock("StartScreenPlusMusic", kMemUserRw, g_workSize + kMaxSongs * 16, NULL);
+        if (uid < 0) {
+            g_workSize = M4A_WORK;
+            uid = ssm_sceKernelAllocMemBlock("StartScreenPlusMusic", kMemUserRw, g_workSize + kMaxSongs * 16, NULL);
+        }
         Pass p = LATER;
         if (uid >= 0 && ssm_sceKernelGetMemBlockBase(uid, &base) >= 0 && base) {
+            sceKernelChangeThreadPriority(sceKernelGetThreadId(), kOrdinary);
             do {
-                p = onePass((uint8_t*)base, (Added*)((uint8_t*)base + M4A_WORK));
+                p = onePass((uint8_t*)base, (Added*)((uint8_t*)base + g_workSize));
                 if (p == MORE) next = kLook;
             } while (p == MORE && !notNow());
+            sceKernelChangeThreadPriority(sceKernelGetThreadId(), kLowest);
         }
         if (uid >= 0) ssm_sceKernelFreeMemBlock(uid);
         if (p == ALL_ADDED) {
@@ -762,7 +805,7 @@ int importThread(SceSize, void*) {
 }  // namespace
 
 void startMusicImport() {
-    const SceUID t = sceKernelCreateThread("StartScreenPlusMusic", importThread, 191, 0x8000, 0, 0, NULL);
+    const SceUID t = sceKernelCreateThread("StartScreenPlusMusic", importThread, kLowest, 0x8000, 0, 0, NULL);
     if (t >= 0) sceKernelStartThread(t, 0, NULL);
     else logLine("music app: no thread (0x%08X)", (unsigned)t);
 }

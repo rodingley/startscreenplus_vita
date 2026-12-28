@@ -20,6 +20,8 @@
  * shades would show steps otherwise.
  */
 
+#include "picture_p8.h"
+#include <stddef.h>
 #include "home_picture_read.h"
 
 #include <string.h>
@@ -245,11 +247,11 @@ struct Picture {
     uint32_t dataAt, block, held;
     uint8_t* blocks;
 };
-Picture* g_pic;  // for uzlib's callback; one picture at a time
 uint8_t g_none;
 
 int moreData(struct uzlib_uncomp* z) {
-    Picture& p = *g_pic;
+    // (Settings can be at two pictures at once, each on its own thread.)
+    Picture& p = *(Picture*)((uint8_t*)z - offsetof(Picture, z));
     z->source = z->source_limit = &g_none;
     while (!p.left) {
         uint8_t c[8];
@@ -311,7 +313,6 @@ int openPng(Picture& p, const uint8_t* h, uint8_t* pal, uint8_t* mem) {
     if (p.type == 0)  // grey: its own shades as a palette
         for (int i = 0, m = (1 << p.depth) - 1; i <= m; i++) pal[i * 3] = pal[i * 3 + 1] = pal[i * 3 + 2] = (uint8_t)(i * 255 / m);
     p.left = 0;
-    g_pic = &p;
     uzlib_uncompress_init(&p.z, p.dict, kDict);
     p.z.source_read_cb = moreData;
     p.z.source = p.z.source_limit = &g_none;
@@ -791,7 +792,7 @@ int homeReadTitle(const HomeFile& db, const char* picture, int language, uint8_t
     return r < 0 ? r : t.n;
 }
 
-int homeMake(const HomeFile& in, const HomePage& page, const HomeOut& out, uint8_t* work, int (*idleFn)(void*), void* arg) {
+int homeMake(const HomeFile& in, const HomePage&, const HomeOut& out, uint8_t* work, int (*idleFn)(void*), void* arg) {
     // The working memory: reading, fitting, then what 256 colours need.
     static_assert(kReadWork + kFitWork + kCells * 2 + kDitherErr + 960 * 4 + 256 * sizeof(Box) <= kHomeMakeWork, "work");
     static_assert(kMaxSide / 4 * 16 <= kReadWork, "blocks");
@@ -814,35 +815,60 @@ int homeMake(const HomeFile& in, const HomePage& page, const HomeOut& out, uint8
         }
         return makeSmall(out, pal, pal, rest, idle);
     }
+    return kHomeConvert;
+}
+
+namespace {
+// The picture's rows for the photos' converter, from the top again for each of its times through.
+struct Converting {
+    const HomeFile* in;
+    const HomePage* page;
+    const HomeOut* out;
+    uint8_t *reading, *fitting, *rgb;
+    Idle idle;
+    Picture p;
     Fit f;
-    fitInit(f, p, pal, page, fitting);
-    uint16_t* hist = (uint16_t*)rest;
-    uint8_t *rgb = rest + kCells * 2 + kDitherErr, *row = rgb + kW * 3;
-    memset(hist, 0, kCells * 2);
-    for (int y = 0; y < kPicH; y++) {
-        if (idle.stop()) return -5;
-        if (!fitRow(f, y, rgb)) return -3;
-        for (int x = 0; x < kW; x++) {
-            uint16_t& c = hist[cellOf(rgb[x * 3], rgb[x * 3 + 1], rgb[x * 3 + 2])];
-            if (c < 0xFFFF) c++;
+    uint8_t pal[768];
+    int last, rc;  // the row before; why it stopped
+
+    static bool read(void* ctx, int y, uint32_t* to) {
+        Converting& c = *(Converting*)ctx;
+        if (c.idle.stop()) return c.rc = -5, false;
+        if (y < c.last) {
+            c.rc = openPicture(c.p, *c.in, c.pal, c.reading);
+            if (c.rc < 0) return false;
+            fitInit(c.f, c.p, c.pal, *c.page, c.fitting);
         }
+        c.last = y;
+        // Under the status bar, all of it; its first row again behind the bar.
+        if (!fitRow(c.f, y < kBar ? 0 : y - kBar, c.rgb)) return c.rc = -3, false;
+        for (int x = 0; x < kW; x++) to[x] = c.rgb[x * 3] | (uint32_t)c.rgb[x * 3 + 1] << 8 | (uint32_t)c.rgb[x * 3 + 2] << 16;
+        return true;
     }
-    uint8_t made[768];
-    const int n = palette(hist, (Box*)(row + kW), made);
-    if (!putHead(out, 0, kW, kH, made)) return -4;
-    // Again from the top, now into those colours.
-    r = openPicture(p, in, pal, reading);
-    if (r < 0) return r;
-    fitInit(f, p, pal, page, fitting);
-    Dither d;
-    ditherInit(d, made, n, kW, hist, (int16_t*)(rest + kCells * 2));
-    for (int y = 0; y < kPicH; y++) {
-        if (idle.stop()) return -5;
-        if (!fitRow(f, y, rgb)) return -3;
-        ditherRow(d, rgb, row);
-        if (!putRow(t, row)) return -4;
+    static bool write(void* ctx, uint32_t at, const void* from, uint32_t n) {
+        Converting& c = *(Converting*)ctx;
+        if (!put(*c.out, at, from, n)) return c.rc = -4, false;
+        return true;
     }
-    return makeSmall(out, made, made, rest, idle);
+};
+}  // namespace
+
+int homeConvert(const HomeFile& in, const HomePage& page, const HomeOut& out, uint8_t* work, int (*idleFn)(void*), void* arg) {
+    static_assert(16 + kPictureWork + kReadWork + 16 + kFitWork + kW * 3 + sizeof(Converting) + 16 <= kHomeConvertWork, "work");
+    uint8_t* const mem = (uint8_t*)(((uintptr_t)work + 15) & ~(uintptr_t)15);
+    uint8_t* const reading = mem + kPictureWork;
+    Converting& c = *(Converting*)(reading + ((kReadWork + 15) & ~15u));
+    c.in = &in;
+    c.page = &page;
+    c.out = &out;
+    c.reading = reading;
+    c.fitting = (uint8_t*)&c + ((sizeof(Converting) + 15) & ~15u);
+    c.rgb = c.fitting + kFitWork;
+    c.idle = {idleFn, arg};
+    c.last = kH;  // the first row opens it
+    c.rc = 0;
+    const PictureRows rows = {Converting::read, Converting::write, &c};
+    return makePicture(rows, mem) ? 0 : c.rc;
 }
 
 int homeMakeWave(int type, const HomeOut& out, uint8_t* work, int (*idleFn)(void*), void* arg) {
@@ -897,64 +923,48 @@ int homeMakeWave(int type, const HomeOut& out, uint8_t* work, int (*idleFn)(void
 namespace {
 
 const int kTw = kThumbW, kTh = kThumbH;
-// First what a source is read in, then what its colours are found in.
+// First what a source is read in, then its pixels.
 const uint32_t kThumbSource = 16 + kWaveWork + kTw * 2 * 3 * sizeof(float);
-const uint32_t kThumbColours =
-    kTw * kTh * 3 * sizeof(float) + kCells * 2 + (kTw + 2) * 3 * 2 * 2 + 256 * sizeof(Box) + kTw * 3;
-static_assert(kThumbSource + kThumbColours + 32 <= kThumbWork, "work");
+static_assert(kThumbSource + kTw * kTh * 3 * sizeof(float) + 32 <= kThumbWork, "work");
 
 uint8_t* aligned(uint8_t* p) { return (uint8_t*)(((uintptr_t)p + 15) & ~(uintptr_t)15); }
 float* thumbPixels(uint8_t* work) { return (float*)aligned(work + kThumbSource); }
 
-// The pixels (0 to 1) in 256 colours, as homeMakeWave does it.
-int thumbColours(uint8_t* work, uint8_t* out, Idle idle, int w = kTw, int h = kTh) {
-    const int line = (w + 7) & ~7;
+// The pixels as they are.
+int thumbFull(uint8_t* work, uint8_t* out, SmallSize to) {
     const float* px = thumbPixels(work);
-    uint16_t* hist = (uint16_t*)(px + w * h * 3);
-    int16_t* err = (int16_t*)(hist + kCells);
-    Box* box = (Box*)(err + (w + 2) * 3 * 2);
-    uint8_t* rgb = (uint8_t*)&box[256];
-    float lo[3] = {1, 1, 1}, hi[3] = {0, 0, 0}, by[3];
-    for (int i = 0; i < w * h * 3; i++) {
-        const int k = i % 3;
-        if (px[i] < lo[k]) lo[k] = px[i];
-        if (px[i] > hi[k]) hi[k] = px[i];
-    }
-    for (int k = 0; k < 3; k++) by[k] = hi[k] > lo[k] ? 207 / (hi[k] - lo[k]) : 0;
-    memset(hist, 0, kCells * 2);
-    uint8_t made[768], real[768];
-    Dither d;
-    for (int pass = 0; pass < 2; pass++) {
-        if (pass) {
-            spreadPalette(hist, box, lo, hi, by, made, real);
-            for (int i = 0; i < 256; i++) {
-                memcpy(out + i * 4, real + i * 3, 3);
-                out[i * 4 + 3] = 255;
-            }
-            ditherInit(d, made, 256, w, hist, err);
+    const int line = (to.w + 7) & ~7;
+    for (int y = 0; y < to.h; y++)
+        for (int x = 0; x < line; x++, out += 4) {
+            const float* const p = px + (y * to.w + (x < to.w ? x : to.w - 1)) * 3;
+            for (int k = 0; k < 3; k++) out[k] = (uint8_t)clamp((int)(p[k] * 255 + 0.5f));
+            out[3] = 255;
         }
-        for (int y = 0; y < h; y++) {
-            if (idle.stop()) return -5;
-            for (int i = 0; i < w * 3; i++)
-                rgb[i] = (uint8_t)clamp((int)((px[y * w * 3 + i] - lo[i % 3]) * by[i % 3] + 24.5f));
-            if (pass) {
-                uint8_t* row = out + kPal + y * line;
-                ditherRow(d, rgb, row);
-                for (int x = w; x < line; x++) row[x] = row[w - 1];
-                continue;
-            }
-            for (int x = 0; x < w; x++) {
-                uint16_t& c = hist[cellOf(rgb[x * 3], rgb[x * 3 + 1], rgb[x * 3 + 2])];
-                if (c < 0xFFFF) c++;
-            }
-        }
-    }
     return 0;
+}
+
+// Row s of a piece of w x h into every row of the small picture that covers any
+// of it, each pixel there the middle of what it covers.
+void addRow(float* px, SmallSize to, const uint8_t* rgb, uint32_t w, uint32_t s, uint32_t h) {
+    const uint32_t tw = to.w, th = to.h;
+    for (uint32_t ty = s * th / h; ty < th; ty++) {
+        const uint32_t from = ty * h / th, end = ((ty + 1) * h + th - 1) / th;
+        if (from > s) break;
+        if (s >= end) continue;
+        float* row = px + ty * tw * 3;
+        for (uint32_t x = 0; x < tw; x++) {
+            const uint32_t a = x * w / tw, b = ((x + 1) * w + tw - 1) / tw;
+            uint32_t sum[3] = {0, 0, 0};
+            for (uint32_t q = a; q < b; q++)
+                for (int k = 0; k < 3; k++) sum[k] += rgb[q * 3 + k];
+            for (int k = 0; k < 3; k++) row[x * 3 + k] += sum[k] / (255.0f * (b - a) * (end - from));
+        }
+    }
 }
 
 }  // namespace
 
-int thumbImage(const HomeFile& file, uint8_t* out, uint8_t* work, int (*idleFn)(void*), void* arg, SmallSize to) {
+int thumbImage(const HomeFile& file, uint8_t* out, uint8_t* work, int (*idleFn)(void*), void* arg, SmallSize to, bool bar) {
     const uint32_t tw = to.w, th = to.h;
     if (to.w < 1 || to.h < 1 || to.w > kTw || to.h > kTh) return -2;
     static_assert(kReadWork + kMaxSide * 3 + 16 <= kThumbSource, "reading");
@@ -963,36 +973,67 @@ int thumbImage(const HomeFile& file, uint8_t* out, uint8_t* work, int (*idleFn)(
     const int r = openPicture(p, file, pal, mem);
     if (r < 0) return r;
     // The middle of it, as wide or as high as it goes in this shape.
-    uint32_t w = p.w, h = p.h;
+    // Under the status bar as the wallpaper's converter has it: one in a theme's shape
+    // whole below the bar, of any other what is below it.
+    const uint32_t above = bar && themeShape(p.w, p.h) ? (p.h * kPictureBar + (kH - kPictureBar) / 2) / (kH - kPictureBar) : 0;
+    uint32_t w = p.w, h = p.h + above;
     if (w * th > h * tw) w = h * tw / th;
     else h = w * th / tw;
     if (!w) w = 1;
     if (!h) h = 1;
-    const uint32_t x0 = (p.w - w) / 2, y0 = (p.h - h) / 2;
+    const uint32_t x0 = (p.w - w) / 2, y0 = (p.h + above - h) / 2, dark = bar ? y0 + h * kPictureBar / kH : 0;
     Idle idle = {idleFn, arg};
     float* px = thumbPixels(work);
     memset(px, 0, tw * th * 3 * sizeof(float));
     for (uint32_t y = 0; y < y0 + h; y++) {
         if (!(y & 7) && idle.stop()) return -5;
-        if (!nextRow(p, pal, rgb)) return -3;
-        if (y < y0) continue;
-        // Into every row here that covers any of it, each the middle of what it covers.
-        const uint32_t s = y - y0;
-        for (uint32_t ty = s * th / h; ty < th; ty++) {
-            const uint32_t from = ty * h / th, end = ((ty + 1) * h + th - 1) / th;
-            if (from > s) break;
-            if (s >= end) continue;
-            float* row = px + ty * tw * 3;
-            for (uint32_t x = 0; x < tw; x++) {
-                const uint32_t a = x * w / tw, b = ((x + 1) * w + tw - 1) / tw;
-                uint32_t sum[3] = {0, 0, 0};
-                for (uint32_t q = a; q < b; q++)
-                    for (int k = 0; k < 3; k++) sum[k] += rgb[(x0 + q) * 3 + k];
-                for (int k = 0; k < 3; k++) row[x * 3 + k] += sum[k] / (255.0f * (b - a) * (end - from));
-            }
-        }
+        if (y >= above && !nextRow(p, pal, rgb)) return -3;
+        if (y < y0 || y < above || y < dark) continue;  // (black there)
+        addRow(px, to, rgb + x0 * 3, w, y - y0, h);
     }
-    return thumbColours(work, out, idle, to.w, to.h);
+    return thumbFull(work, out, to);
+}
+
+int thumbPhoto(const HomeFile& file, uint8_t* out, uint8_t* work, int (*idleFn)(void*), void* arg, SmallSize to, bool bar) {
+    if (to.w < 1 || to.h < 1 || to.w > kTw || to.h > kTh) return -2;
+    uint8_t *pal = aligned(work), *row = pal + kPal, *rgb = row + kW, head[kHead], want[kHead];
+    header(want, kW, kH);
+    if (!readAll(file, 0, head, kHead) || !readAll(file, kHead, pal, kPal)) return -1;
+    // How wide it is shown (own_picture.h): the screen's 960 are the middle of that.
+    const uint32_t shown = head[6] | head[7] << 8;
+    head[6] = head[7] = 0;
+    if (memcmp(head, want, kHead) || (shown && (shown < (uint32_t)kW || shown > 4096))) return -2;
+    const uint32_t w = shown ? (uint32_t)kW * kW / shown : (uint32_t)kW;
+    const uint32_t x0 = (kW - w) / 2;
+    Idle idle = {idleFn, arg};
+    float* px = thumbPixels(work);
+    memset(px, 0, to.w * to.h * 3 * sizeof(float));
+    for (uint32_t y = bar ? kPictureBar : 0; y < (uint32_t)kH; y++) {  // (black above)
+        if (!(y & 7) && idle.stop()) return -5;
+        if (!readAll(file, kHead + kPal + y * kW, row, kW)) return -1;
+        for (int x = 0; x < kW; x++) memcpy(rgb + x * 3, pal + row[x] * 4, 3);
+        addRow(px, to, rgb + x0 * 3, w, y, kH);
+    }
+    return thumbFull(work, out, to);
+}
+
+int thumbSmaller(const uint8_t* made, SmallSize is, bool palette, uint8_t* out, uint8_t* work, int (*idleFn)(void*), void* arg, SmallSize to) {
+    if (to.w < 1 || to.h < 1 || to.w > is.w || to.h > is.h || to.w > kTw || to.h > kTh || is.w > kW || is.h > kH) return -2;
+    uint8_t* const rgb = aligned(work);
+    uint32_t w = is.w, h = is.h;
+    if (w * to.h > h * to.w) w = h * to.w / to.h;
+    else h = w * to.h / to.w;
+    const uint32_t x0 = (is.w - w) / 2, y0 = (is.h - h) / 2, line = (is.w + 7) & ~7;
+    Idle idle = {idleFn, arg};
+    float* px = thumbPixels(work);
+    memset(px, 0, to.w * to.h * 3 * sizeof(float));
+    for (uint32_t y = 0; y < h; y++) {
+        if (!(y & 7) && idle.stop()) return -5;
+        const uint32_t at = (y0 + y) * line + x0;
+        for (uint32_t x = 0; x < w; x++) memcpy(rgb + x * 3, made + (palette ? made[kPal + at + x] : at + x) * 4, 3);
+        addRow(px, to, rgb, w, y, h);
+    }
+    return thumbFull(work, out, to);
 }
 
 int thumbWave(int wave, uint8_t* out, uint8_t* work, int (*idleFn)(void*), void* arg) {
@@ -1009,19 +1050,7 @@ int thumbWave(int wave, uint8_t* out, uint8_t* work, int (*idleFn)(void*), void*
         float* to = px + y / 2 * kTw * 3;
         for (int i = 0; i < kTw * 2 * 3; i++) to[i / 6 * 3 + i % 3] += row[i] * 0.25f;
     }
-    return thumbColours(work, out, idle);
-}
-
-int smallCopy(const HomeFile& file, uint8_t* out, SmallSize* is) {
-    uint8_t head[kHead], want[kHead];
-    header(want, kW / 2, kH / 2);
-    if (!readAll(file, kSmallAt, head, kHead)) return -1;
-    if (memcmp(head, want, kHead)) return -2;
-    static_assert(kPal + kW / 2 * kH / 2 == kSmallRoom, "the small copy's room");
-    if (!readAll(file, kSmallAt + kHead, out, kSmallRoom)) return -1;
-    is->w = kW / 2;
-    is->h = kH / 2;
-    return 0;
+    return thumbFull(work, out, {kTw, kTh});
 }
 
 namespace {
@@ -1143,6 +1172,15 @@ int smallTexture(const HomeFile& rco, uint32_t size, uint32_t id, uint8_t* out, 
         n = t.whole;
     }
     return smallGim(gim, n, out, kSmallRoom, is);
+}
+
+int thumbTexture(const HomeFile& rco, uint32_t size, uint32_t id, uint8_t* out, SmallSize* is, uint8_t* work, int (*idle)(void*), void* arg) {
+    static_assert(kSmallRoom <= kThumbSize, "room");
+    const int r = smallTexture(rco, size, id, out, is, work);
+    if (r < 0) return r;
+    const SmallSize was = *is;
+    if (was.w > kThumbW || was.h > kThumbH) *is = {kThumbW, kThumbH};
+    return thumbSmaller(out, was, true, out, work, idle, arg, *is);
 }
 
 int smallGim(const uint8_t* gim, uint32_t n, uint8_t* out, uint32_t room, SmallSize* is) {

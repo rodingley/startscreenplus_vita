@@ -3,6 +3,7 @@
 
 #include <string.h>
 
+#include "picture_p8.h"
 #include "uzlib.h"
 
 namespace {
@@ -175,6 +176,17 @@ bool bigPngSize(const PngFile& f, int* width, int* height) {
     return true;
 }
 
+void bigPngAt(int width, int height, int* outW, int* outH) {
+    static_assert(kBigPngWidest == kPictureWidest, "one widest");
+    static_assert(2 * kBigPngWidest * 3 * 4 <= 512 * 1024 / 8, "kBigPngWork is too small");
+    *outW = kBigPngW;
+    *outH = kBigPngH;
+    const int whole = wholeWidth(width, height);
+    if (themeShape(width, height)) *outH = kBigPngH - kPictureBar;
+    else if (whole) *outW = whole & ~1;  // (even: its middle 960 are whole pixels)
+    while (*outH == kBigPngH && themeShape(*outW, kBigPngH)) *outW += 2;  // (nor taken for a theme's then)
+}
+
 bool bigPngRead(const PngFile& f, uint8_t* out, uint8_t* work) {
     static Png s_png;
     Png& p = s_png;
@@ -195,25 +207,30 @@ bool bigPngRead(const PngFile& f, uint8_t* out, uint8_t* work) {
     const int cmf = uzlib_get_byte(&p.z), flags = uzlib_get_byte(&p.z);
     if (p.z.eof || (cmf & 15) != 8 || (flags & 0x20)) return false;
 
-    // The biggest 960:544 piece, from the middle (as picture_p8.cpp takes it).
+    int outW, outH;
+    bigPngAt((int)p.w, (int)p.h, &outW, &outH);
+    const uint32_t cols = (uint32_t)outW, rows = (uint32_t)outH;
+    // All of it, or the biggest 960:544 piece, from the middle (as picture_p8.cpp takes it).
     const uint64_t wide = (uint64_t)p.w << 8, tall = (uint64_t)p.h << 8;
     uint64_t cropW = wide, cropH = tall;
-    if (cropW * kBigPngH > cropH * kBigPngW) cropW = cropH * kBigPngW / kBigPngH;
-    else cropH = cropW * kBigPngH / kBigPngW;
-    const Way across = {(wide - cropW) / 2, cropW, (uint32_t)kBigPngW}, down = {(tall - cropH) / 2, cropH, (uint32_t)kBigPngH};
+    if (cols == (uint32_t)kBigPngW && rows == (uint32_t)kBigPngH) {
+        if (cropW * kBigPngH > cropH * kBigPngW) cropW = cropH * kBigPngW / kBigPngH;
+        else cropH = cropW * kBigPngH / kBigPngW;
+    }
+    const Way across = {(wide - cropW) / 2, cropW, cols}, down = {(tall - cropH) / 2, cropH, rows};
 
     // Each screen pixel is all it covers of the picture, each pixel there by
-    // how much of it. A row is brought to 960 first, with 16 bits a colour,
+    // how much of it. A row is brought to its width first, with 16 bits a colour,
     // then added to the one or two screen rows it lies in.
-    uint32_t* const row = sum + kBigPngW * 3;
-    memset(sum, 0, kBigPngW * 3 * 4);
+    uint32_t* const row = sum + cols * 3;
+    memset(sum, 0, cols * 3 * 4);
     uint32_t y = 0;  // the screen's row
-    const uint32_t end = down.at(kBigPngH);
-    for (uint32_t line = 0; line < p.h && y < (uint32_t)kBigPngH; line++) {
+    const uint32_t end = down.at(rows);
+    for (uint32_t line = 0; line < p.h && y < rows; line++) {
         if (!nextRow(p)) return false;
         const uint32_t top = line << 8, bottom = top + 256;
         if (bottom <= down.at(0) || top >= end) continue;
-        for (uint32_t x = 0; x < (uint32_t)kBigPngW; x++) {
+        for (uint32_t x = 0; x < cols; x++) {
             const uint32_t a = across.at(x), b = across.at(x + 1);
             uint64_t s[3] = {0, 0, 0};
             for (uint32_t i = a >> 8; i << 8 < b && i < p.w; i++) {
@@ -224,24 +241,24 @@ bool bigPngRead(const PngFile& f, uint8_t* out, uint8_t* work) {
             }
             for (int j = 0; j < 3; j++) row[x * 3 + j] = b > a ? (uint32_t)((s[j] << 8) / (b - a)) : 0;
         }
-        while (y < (uint32_t)kBigPngH) {
+        while (y < rows) {
             const uint32_t a = down.at(y), b = down.at(y + 1);
             const uint32_t from = top > a ? top : a, to = bottom < b ? bottom : b;
             if (to > from)
-                for (int i = 0; i < kBigPngW * 3; i++) sum[i] += row[i] * (to - from) / 256;
+                for (uint32_t i = 0; i < cols * 3; i++) sum[i] += row[i] * (to - from) / 256;
             if (b > bottom) break;  // more of it in the next line
-            uint8_t* o = out + (uint32_t)kBigPngW * 4 * y;
+            uint8_t* o = out + cols * 4 * y;
             const uint32_t tallness = b > a ? b - a : 1;
-            for (int x = 0; x < kBigPngW; x++, o += 4) {
+            for (uint32_t x = 0; x < cols; x++, o += 4) {
                 for (int j = 0; j < 3; j++) {
                     const uint32_t v = (sum[x * 3 + j] + tallness / 2) / tallness;
                     o[j] = (uint8_t)(v > 255 ? 255 : v);
                 }
                 o[3] = 255;
             }
-            memset(sum, 0, kBigPngW * 3 * 4);
+            memset(sum, 0, cols * 3 * 4);
             y++;
         }
     }
-    return y == (uint32_t)kBigPngH;
+    return y == rows;
 }

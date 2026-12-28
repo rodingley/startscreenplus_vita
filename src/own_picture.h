@@ -8,6 +8,10 @@
 #include "settings.h"
 
 #define OWN_PICTURE_FILE PICTURE_DIR "/own_picture.p8"
+// The same picture with nothing cut off its sides, squeezed to the file's width: only
+// for one wider than the screen. Shown while Sony's own setting has that photo on the
+// start screen (wallpaper.cpp), as Sony's page is the middle of a whole photo.
+#define OWN_PICTURE_WHOLE_FILE PICTURE_DIR "/own_picture_whole.p8"
 
 // The file: two pictures one after the other, 960 x 544 and then 480 x 272
 // (for when the first one's memory can't be had). Each is this header, 256
@@ -15,7 +19,8 @@
 // pixel, top row first. Little-endian, as the Vita is.
 struct OwnPictureHeader {
     char magic[4];     // "SSPW"
-    uint32_t version;  // 1
+    uint16_t version;  // 1
+    uint16_t shown;    // how wide it is shown on the screen, 544 high; 0: 960
     uint16_t width;
     uint16_t height;
     uint32_t stride;  // bytes a row

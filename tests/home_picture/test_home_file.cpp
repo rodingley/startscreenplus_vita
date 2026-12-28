@@ -109,7 +109,7 @@ extern "C" SceUID ssm_sceKernelAllocMemBlock(const char*, int, SceSize, const vo
 }
 extern "C" int ssm_sceKernelFreeMemBlock(SceUID) { return g_blocks--, 0; }
 extern "C" int ssm_sceKernelGetMemBlockBase(SceUID, void** base) {
-    static thread_local std::vector<uint8_t> t_room(256 * 1024);
+    static thread_local std::vector<uint8_t> t_room(kHomeConvertWork + 64 * 1024);
     *base = t_room.data();
     return 0;
 }
@@ -124,23 +124,29 @@ static int written(const HomeOut& out, const std::string& what, int (*idle)(void
     return out.write(out.ctx, kHomeFileSize - 1, &last, 1) < 0 ? -4 : 0;
 }
 static int fakeMake(const HomeFile&, const HomePage& p, const HomeOut& out, uint8_t*, int (*idle)(void*), void* arg) {
-    return !strcmp(p.path, kBad) ? -2 : written(out, p.path, idle, arg);
+    return !strcmp(p.path, kBad) ? -2 : !strcmp(p.path, kPhoto) ? kHomeConvert : written(out, p.path, idle, arg);
+}
+static int fakeConvert(const HomeFile&, const HomePage& p, const HomeOut& out, uint8_t*, int (*idle)(void*), void* arg) {
+    return strcmp(p.path, kPhoto) ? -2 : written(out, p.path, idle, arg);  // only what homeMake leaves to it
 }
 static int fakeWave(int wave, const HomeOut& out, uint8_t*, int (*idle)(void*), void* arg) {
     return wave > 30 ? -2 : written(out, "wave " + std::to_string(wave), idle, arg);
 }
 
-static int fakeSmall(const HomeFile&, uint8_t* out, SmallSize* is) {
+static bool g_boxBar;  // under the status bar's black
+static int fakePhoto(const HomeFile&, uint8_t* out, uint8_t*, int (*)(void*), void*, SmallSize to, bool bar) {
+    if (to.w != kThumbW || to.h != kThumbH) return -9;
     out[0] = 'F';
-    *is = {480, 272};
+    g_boxBar = bar;
     return 0;
 }
 
 // The source twice, as each program has its own.
 #include "migrate.h"
 #define homeMake fakeMake
+#define homeConvert fakeConvert
 #define homeMakeWave fakeWave
-#define smallCopy fakeSmall
+#define thumbPhoto fakePhoto
 namespace shell {
 void logLine(const char*, ...) {}
 #include "home_picture_file.cpp"
@@ -150,8 +156,9 @@ void logLine(const char*, ...) {}
 #include "home_picture_file.cpp"
 }
 #undef homeMake
+#undef homeConvert
 #undef homeMakeWave
-#undef smallCopy
+#undef thumbPhoto
 
 // ── The two programs: one runs at a time, a step with a file at a time ──────
 struct Closed {};
@@ -227,7 +234,9 @@ static bool together() {
     if (!line || !is) return true;
     const std::string what = is->c_str();
     if (line->find("\nnone") != std::string::npos) return false;
-    return !line->compare(0, 2 + what.size(), "1 " + what) && (line->size() == 2 + what.size() || (*line)[2 + what.size()] == ' ');
+    // (One made before 2.1 begins with 1, and is made again: right() doesn't take it.)
+    const bool wave = !what.compare(0, 5, "wave "), old = !wave && line->compare(0, 2, "2 ");
+    return (!old || what == "ux0:customtheme/Old/bg.png") && !line->compare(2, what.size(), what) && (*line)[1] == ' ' && (*line)[0] == (wave || old ? '1' : '2') && (line->size() == 2 + what.size() || (*line)[2 + what.size()] == ' ');
 }
 // It's that page's: its picture, or none for one there can't be.
 static const char* g_pages[] = {"wave 0", "wave 5", kPhoto, NULL};
@@ -276,14 +285,14 @@ static char g_boxLine[kHomeLine];
 static uint8_t g_boxPicture[kThumbSize];
 static void boxKept() { settings::homeBoxKeep(g_boxLine, g_boxPicture); }
 static std::string boxRead(const char* line) {
-    static uint8_t out[kSmallRoom];
+    static uint8_t out[kThumbSize];
     char padded[kHomeLine] = {};
     strncpy(padded, line, kHomeLine - 1);
     memset(out, 0, sizeof(out));
     SmallSize is = {0, 0};
-    const int rc = settings::homeBoxRead(padded, out, &is);
+    const int rc = settings::homeBoxRead(padded, out, &is, NULL, NULL, NULL);
     if (rc) return std::to_string(rc);
-    if (out[0] == 'F' && is.w == 480 && is.h == 272) return "the file's";
+    if (out[0] == 'F' && !out[1] && is.w == kThumbW && is.h == kThumbH) return g_boxBar ? "the file's under the bar" : "the file's";
     return is.w == kThumbW && is.h == kThumbH && !memcmp(out, g_boxPicture, kThumbSize) ? "the box's" : "wrong";
 }
 static bool boxes() {
@@ -297,6 +306,8 @@ static bool boxes() {
     ok = ok && boxRead("1 wave 3") == "the box's";
     put(HOME_PICTURE_FILE, "wave 3", kHomeFileSize);
     ok = ok && boxRead("1 wave 3") == "the file's" && boxRead("1 wave 4") == "1";
+    put(HOME_PICTURE_FROM, "2 ux0:a.png 960x512 5 bytes");  // under the status bar, not the bar's rows
+    ok = ok && boxRead("2 ux0:a.png 960x512 5 bytes") == "the file's under the bar";
     put(HOME_PICTURE_FROM, "1 wave 3\nnone");
     ok = ok && boxRead("1 wave 3") == "-2";
     // Settings closed at any step of keeping another: that one, whole, or none.
@@ -355,8 +366,8 @@ static std::string found(std::string db, bool followed, int language = 1, bool a
 }
 static bool packages(const std::string& wave, const std::string& photo, const std::string& theme) {
     static const char kSmall[] = "ux0:customtheme/One/package.png";
-    const std::string is = "0: 1 ux0:customtheme/One/bg.png 960x512 5 bytes 0000-00-00 00:00:00 | ", small = kSmall,
-                      line = small + " 1 " + small + " 0x0 7 bytes 0000-00-00 00:00:00";
+    const std::string is = "0: 2 ux0:customtheme/One/bg.png 960x512 5 bytes 0000-00-00 00:00:00 | ", small = kSmall,
+                      line = small + " 2 " + small + " 0x0 7 bytes 0000-00-00 00:00:00";
     g_files.clear();
     put(kTheme, "theme"), put(kPhoto, "photo");
     bool ok = found(theme, false) == is + small + " , One";  // its file isn't there
@@ -389,9 +400,9 @@ int main(int argc, char** argv) {
     want(box(photo, NULL) == std::string("0: ") + kPhoto + ", no name", "the standard theme with a photo on the page: the photo, no theme's name");
     want(box(theme, NULL) == std::string("0: ") + kTheme + ", One", "a theme: its picture and its name");
     want(box(wave, "1 wave 5") == "1, the file: wave 5, no name" &&
-             box(wave, (std::string("1 ") + kPhoto + " 960x512 5 bytes").c_str()) == std::string("2, the file: ") + kPhoto + ", no name",
+             box(wave, (std::string("2 ") + kPhoto + " 960x512 5 bytes").c_str()) == std::string("2, the file: ") + kPhoto + ", no name",
          "in use: the page SceShell follows");
-    want(box(wave, (std::string("1 ") + kTheme + " 960x512 5 bytes").c_str()) == "0: wave 0, no name" &&
+    want(box(wave, (std::string("2 ") + kTheme + " 960x512 5 bytes").c_str()) == "0: wave 0, no name" &&
              box(theme, "1 wave 0") == std::string("0: ") + kTheme + ", One" && box(wave, "1 wave 50") == "0: wave 0, no name" &&
              box(wave, "") == "0: wave 0, no name" && box(wave, "1 no picture") == "0: wave 0, no name",
          "in use, but from the theme before, or damaged: the first page");

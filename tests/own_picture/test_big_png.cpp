@@ -105,7 +105,9 @@ static bool readIt(const Bytes& b, Bytes& out) {
     uint64_t* const w = (uint64_t*)malloc(kBigPngWork);
     int width, height;
     const bool ok = bigPngSize(f, &width, &height) && bigPngRead(f, (uint8_t*)o, (uint8_t*)w);
-    if (ok) out.assign((uint8_t*)o, (uint8_t*)o + kBigPngSize);
+    int atW = 0, atH = 0;
+    if (ok) bigPngAt(width, height, &atW, &atH);
+    if (ok) out.assign((uint8_t*)o, (uint8_t*)o + atW * atH * 4);
     free(o);
     free(w);
     return ok;
@@ -116,7 +118,7 @@ int main() {
         int w, h, type, depth, alpha;
     } k[] = {{1920, 1080, 3, 8, 255}, {1920, 1080, 3, 8, 128}, {3840, 2160, 2, 8, 255}, {1080, 1920, 6, 8, 100}, {960, 544, 6, 8, 255},
              {2000, 700, 0, 4, 255},  {1500, 900, 0, 1, 255},  {1300, 1500, 4, 8, 200}, {1200, 1000, 2, 16, 255}, {1100, 1100, 6, 16, 50},
-             {16384, 544, 0, 8, 255}, {960, 5000, 0, 8, 255}};
+             {16384, 544, 0, 8, 255}, {960, 5000, 0, 8, 255},   {1920, 1024, 3, 8, 255}, {1920, 1024, 2, 8, 255}, {3840, 2048, 6, 8, 255}, {1500, 800, 2, 8, 255}, {2560, 1080, 2, 8, 255}};
     Bytes out;
     for (auto& p : k) {
         const Bytes b = png(p.w, p.h, p.type, p.depth, p.alpha);
@@ -126,17 +128,23 @@ int main() {
             check(false, what);
             continue;
         }
-        const double scale = fmin(p.w / 960., p.h / 544.), left = (p.w - 960 * scale) / 2, up = (p.h - 544 * scale) / 2;
+        // All of one in a theme's shape or up to 1440 wide at 544 high, the middle of any other.
+        int W, H;
+        bigPngAt(p.w, p.h, &W, &H);
+        const bool theme = p.w * 512 == p.h * 960, whole = !theme && p.w * 544. / p.h >= 962 && p.w * 544. / p.h <= 1440;
+        check(H == (theme ? 512 : 544) && (whole ? fabs(W - p.w * 544. / p.h) <= 1.5 && !(W & 1) : W == 960), "read at another size");
+        const double sx = theme || whole ? p.w / (double)W : fmin(p.w / 960., p.h / 544.), sy = theme || whole ? p.h / (double)H : sx;
+        const double left = (p.w - W * sx) / 2, up = (p.h - H * sy) / 2;
         double worst = 0;
         // (one or four bits a pixel: what it is on average, over 32 x 32)
         const int by = p.depth < 8 ? 32 : 1;
-        for (int y = 0; y + by <= 544; y += by == 1 ? 7 : 32)
-            for (int x = 0; x + by <= 960; x += by == 1 ? 11 : 32) {
+        for (int y = 0; y + by <= H; y += by == 1 ? 7 : 32)
+            for (int x = 0; x + by <= W; x += by == 1 ? 11 : 32) {
                 double got = 0, is = 0;
                 for (int j = 0; j < by; j++)
                     for (int i = 0; i < by; i++) {
-                        got += out[(size_t)((y + j) * 960 + x + i) * 4];
-                        double v = shade((int)(left + (x + i + .5) * scale), (int)(up + (y + j + .5) * scale), p.w, p.h);
+                        got += out[(size_t)((y + j) * W + x + i) * 4];
+                        double v = shade((int)(left + (x + i + .5) * sx), (int)(up + (y + j + .5) * sy), p.w, p.h);
                         if (p.depth < 8) v = ((int)v >> (8 - p.depth)) * 255 / ((1 << p.depth) - 1);
                         is += v * p.alpha / 255;
                     }

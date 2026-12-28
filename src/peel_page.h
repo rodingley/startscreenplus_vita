@@ -12,10 +12,11 @@ inline bool boxShows(int wallpaper, int chosen) { return wallpaper != WALLPAPER_
 
 // A small picture: there once the thread has it, then PAF's to draw.
 enum { PICTURE_NONE, PICTURE_ASKED, PICTURE_MADE, PICTURE_NOT_MADE, PICTURE_LEAVING };
-// The home screen's box has its theme's small picture, as Sony's (0x81118E40 by
-// 0x8111381A), or without one its picture itself. (The second page always has
-// that: 0x81115E0E.) package: how far the small one is.
-inline bool boxOfPackage(int wallpaper, int package) { return wallpaper == WALLPAPER_HOME && package != PICTURE_NOT_MADE; }
+// A box has a small picture of its own, as Sony's page: the home screen's its theme's
+// (0x81118E40 by 0x8111381A) or its picture made small, Default the one Sony's page has
+// for it (0x811797B2). Without one, the picture itself. (The second page always has that:
+// 0x81115E0E.) small: how far it is.
+inline bool boxOfSmall(int wallpaper, int small) { return wallpaper != WALLPAPER_OWN && small != PICTURE_NOT_MADE; }
 // Its name is told before the small one is.
 inline bool nameKnown(int package) { return package == PICTURE_MADE || package == PICTURE_NOT_MADE; }
 // The thread can begin on both: nothing draws either any more.

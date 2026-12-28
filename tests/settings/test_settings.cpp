@@ -12,7 +12,7 @@ static void want(bool ok, const char* what) {
 }
 static bool standard(const Settings& s) {
     return s.glass == GLASS_STANDARD && s.music == 1 && s.notifications == 1 && s.backButton == 1 &&
-           s.wallpaper == WALLPAPER_DEFAULT && s.primaryPanel == PRIMARY_NOTIFICATIONS;
+           s.wallpaper == WALLPAPER_DEFAULT && s.primaryPanel == PRIMARY_NOTIFICATIONS && s.peelZoom == 1;
 }
 static Settings read(const char* text) {
     Settings s;
@@ -37,12 +37,13 @@ int main() {
              read("glass=0\ntheme=ux0:theme/PCSF00688-P000000000002914").wallpaper == WALLPAPER_HOME, "a theme that was chosen is the home screen's");
     want(standard(read("theme=\ntheme= \nxtheme=a\ntheme\n")), "no theme's name: passed over");
     want(read("primary_panel=1\n").primaryPanel == PRIMARY_MUSIC, "the music the primary panel");
+    want(read("peel_zoom=0\n").peelZoom == 0, "the zoom off");
     int all = 0;
     char text[512];
     for (int g = 0; g < 3; g++)
-        for (int b = 0; b < 8; b++)
+        for (int b = 0; b < 16; b++)
             for (int w = 0; w < 6; w++, all++) {
-                Settings s = {g, b & 1, b >> 1 & 1, b >> 2 & 1, w % 3, w / 3};
+                Settings s = {g, b & 1, b >> 1 & 1, b >> 2 & 1, w % 3, w / 3, b >> 3};
                 Settings back;
                 const int n = settingsFormat(s, text, sizeof(text));
                 settingsParse(back, text, n);
@@ -53,7 +54,7 @@ int main() {
     // with one on, and no custom theme.
     for (int b = 0; b < 8; b++) {
         const bool m = b & 1, n = b >> 1 & 1, theme = b >> 2 & 1;
-        const Settings s = {1, m, n, 1, 1, 0};
+        const Settings s = {1, m, n, 1, 1, 0, 1};
         want(rowShows(ROW_PRIMARY_PANEL, s, theme) == (m && n), "Primary Panel there with both panels only");
         want(rowShows(ROW_GLASS, s, theme) == ((m || n) && !theme), "Panel Opacity there when it does something only");
     }
@@ -63,7 +64,7 @@ int main() {
          "Sony's own theme isn't a custom one");
     unsigned seed = 1;
     for (int i = 0; i < 20000; i++) {
-        const Settings s = {1, 1, 1, 1, 1, 1};
+        const Settings s = {1, 1, 1, 1, 1, 1, 1};
         const int n = settingsFormat(s, text, sizeof(text));
         for (int k = 0; k < 4; k++) {
             seed = seed * 1103515245u + 12345u;

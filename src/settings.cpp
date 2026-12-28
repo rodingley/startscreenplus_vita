@@ -13,7 +13,7 @@ void logLine(const char* fmt, ...);  // main.cpp
 namespace {
 
 const int kMaxFile = 1024;
-Settings g_settings = {GLASS_STANDARD, 1, 1, 1, WALLPAPER_DEFAULT, PRIMARY_NOTIFICATIONS};
+Settings g_settings = {GLASS_STANDARD, 1, 1, 1, WALLPAPER_DEFAULT, PRIMARY_NOTIFICATIONS, 1};
 volatile int g_now = -1;  // the wallpaper in the file now
 const char* const kWallpaper[3] = {"Home Screen", "Default", "own picture"};
 
@@ -64,15 +64,16 @@ void settingsLoad() {
     const int rc = settingsRead(s);
     g_settings = s;
     g_now = s.wallpaper;
-    logLine("settings: glass %s, music %s, notifications %s, back button %s, wallpaper %s, primary panel %s (%s 0x%X)", kGlass[s.glass],
+    logLine("settings: glass %s, music %s, notifications %s, back button %s, wallpaper %s, primary panel %s, peel zoom %s (%s 0x%X)", kGlass[s.glass],
             s.music ? "on" : "off", s.notifications ? "on" : "off", s.backButton ? "on" : "off",
-            kWallpaper[s.wallpaper], s.primaryPanel == PRIMARY_MUSIC ? "music" : "notifications", rc > 0 ? "file, bytes" : "no file:", (unsigned)rc);
+            kWallpaper[s.wallpaper], s.primaryPanel == PRIMARY_MUSIC ? "music" : "notifications", s.peelZoom ? "on" : "off", rc > 0 ? "file, bytes" : "no file:", (unsigned)rc);
 }
 
 float settingsGlass() { return 0.25f * (g_settings.glass + 1); }
 bool settingsMusic() { return g_settings.music != 0; }
 bool settingsNotifications() { return g_settings.notifications != 0; }
 bool settingsBackButton() { return g_settings.backButton != 0; }
+bool settingsPeelZoom() { return g_settings.peelZoom != 0; }
 bool settingsMusicFirst() { return g_settings.primaryPanel == PRIMARY_MUSIC; }
 int settingsWallpaper() { return g_settings.wallpaper; }
 int settingsWallpaperNow() { return g_now; }

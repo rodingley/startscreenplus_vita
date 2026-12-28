@@ -89,6 +89,7 @@ const char kLayoutEnd[] = "</system_settings>";
 const char kPeelList[] = ROW("list", "wallpaper", HINT("wallpaper")) ">\n" PEEL_ORDER(CHOICE) "      </list>\n";
 
 const char kPageEnd[] =
+    ROW("toggle_switch", "peel_zoom", HINT("peel_zoom")) "/>\n"
     ROW("toggle_switch", "back_button", HINT("back_button")) "/>\n"
     "    </setting_list>\n\n";
 
@@ -394,8 +395,14 @@ int setIntHook(const char* category, const char* name, int value) {
         else choosePeel(value);
         return 0;
     }
-    *settingsField(shown(), i) = value;
-    save(settingsKey(i), value);
+    // Saved, or as it was, with Sony's error: as Peel Background's.
+    int& field = *settingsField(shown(), i);
+    const int before = field;
+    field = value;
+    const int rc = save(settingsKey(i), value);
+    if (rc >= 0) return 0;
+    field = before;
+    sonysError(rc);
     return 0;
 }
 

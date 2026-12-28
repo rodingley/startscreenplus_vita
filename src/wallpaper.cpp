@@ -37,6 +37,7 @@
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/registrymgr.h>
 #include <taihen.h>
 
 #include <limits>  // before PAF's headers: their vector uses it without including it
@@ -129,7 +130,7 @@ struct HashID {  // laid out like paf::IDParam, without constructing one
 // ── The file ────────────────────────────────────────────────────────────────
 struct PictureHead {
     char magic[4];  // "SSPW"
-    uint32_t version;
+    uint16_t version, shown;
     uint16_t width, height;
     uint32_t stride;
 };
@@ -139,6 +140,10 @@ struct Size {
 };
 const Size kSizes[2] = {{960, 544, 32}, {480, 272, 16}};
 inline uint32_t bytesOf(const Size& s) { return kPalette + s.w * s.h; }
+// In memory there can be room at both sides (peel_fit.h): side pixels each, and a line
+// is a multiple of 8.
+inline int lineOf(const Size& s, int side) { return (s.w + 2 * side + 7) & ~7; }
+inline uint32_t roomFor(const Size& s, int side) { return kPalette + lineOf(s, side) * s.h; }
 // Where the picture can go, the first with room. What the kernel says is free
 // is less than there is: whole megabytes only, and of main memory 2 MB less
 // again (SceSysmem 0x81010EA2, the same from 3.60 to 3.74), so SceShell's 0
@@ -161,6 +166,8 @@ const char* g_path;    // JOB_RUNNING: the file to load, or NULL to free g_memor
 uint8_t* g_memory;     // the palette, then the pixels
 int g_device;          // where g_memory is
 const Size* g_size;    // which of kSizes it holds
+int g_side;            // its room at each side
+float g_wide;          // how wide all of that is on the screen: 960, or as wide as Sony's photo there
 
 // ── State (UI thread only) ──────────────────────────────────────────────────
 int g_found;            // 0 not looked up yet, 1 all found, -1 not (Sony's blue from then on)
@@ -208,10 +215,10 @@ bool readAll(SceUID fd, uint8_t* to, uint32_t n) {
 }
 
 // Memory for a picture, or NULL. Its place goes in g_device.
-uint8_t* memoryFor(const Size& s) {
+uint8_t* memoryFor(const Size& s, int side) {
     for (int i = 0; i < 2; i++) {
         const Place& p = kPlaces[i];
-        const int need = (int)((bytesOf(s) + p.step - 1) & ~(p.step - 1));
+        const int need = (int)((roomFor(s, side) + p.step - 1) & ~(p.step - 1));
         FreeMemoryInfo m;
         sceClibMemset(&m, 0, sizeof(m));
         m.size = sizeof(m);
@@ -229,8 +236,58 @@ uint8_t* memoryFor(const Size& s) {
     return NULL;
 }
 
+// How wide the photo is that Sony's setting has on the start screen, 544 high. 0 with a
+// theme or Sony's own there. SceShell reads the same as it makes its page (3.65: 0x2405C6
+// to 0x240604), so it's known before there is one.
+float sonysPhotoWide() {
+    int which = 0, w = 0, h = 0;
+    if (sceRegMgrGetKeyInt("/CONFIG/THEME", "wallpaper", &which) < 0 || which != 1 ||
+        sceRegMgrGetKeyInt("/CONFIG/THEME", "wallpaper_tex_w", &w) < 0 ||
+        sceRegMgrGetKeyInt("/CONFIG/THEME", "wallpaper_tex_h", &h) < 0 || w < 1 || h < 1 || w > 4096 || h > 4096)
+        return 0;
+    return 960.0f * w / (int)((float)h / 17 * 30);  // its page, in whole pixels of it (3.65: 0x23B67E)
+}
+
+// The picked picture's file: the whole one when it's as wide as Sony's photo, as it is
+// when both are the same picture. Sony shows a photo's middle, a theme's as it is.
+const char* ownFile(float photo) {
+    PictureHead h;
+    sceClibMemset(&h, 0, sizeof(h));
+    const SceUID fd = photo > 960 ? sceIoOpen(OWN_PICTURE_WHOLE_FILE, SCE_O_RDONLY, 0) : -1;
+    if (fd >= 0) {
+        const SceOff all = 2 * sizeof(h) + bytesOf(kSizes[0]) + bytesOf(kSizes[1]);
+        if (sceIoLseek(fd, 0, SCE_SEEK_END) != all || sceIoLseek(fd, 0, SCE_SEEK_SET) != 0 || sceIoRead(fd, &h, sizeof(h)) != (int)sizeof(h) ||
+            sceClibMemcmp(h.magic, "SSPW", 4) || h.version != 1)
+            h.shown = 0;  // the other file then
+        sceIoClose(fd);
+    }
+    const bool whole = h.shown > 960 && samePhotoWide(h.shown, photo);
+    logLine("wallpaper: Sony's photo is %d wide, the picture %d: %s", (int)(photo + 0.5f), h.shown, whole ? "whole" : "its middle");
+    return whole ? OWN_PICTURE_WHOLE_FILE : OWN_PICTURE_FILE;
+}
+
+// The picture, read to the end of its memory, into its lines: each with its first and
+// last pixel again in the room at its sides.
+void spread(uint8_t* pixels, const Size& s, int side) {
+    const int line = lineOf(s, side);
+    const uint8_t* from = pixels + (line - s.w) * s.h;
+    for (int y = 0; y < s.h && line != s.w; y++, from += s.w) {
+        if (!(y & 31)) waitForPeel();
+        uint8_t* const to = pixels + y * line;
+        sceClibMemmove(to + side, from, s.w);
+        sceClibMemset(to, to[side], side);
+        sceClibMemset(to + side + s.w, to[side + s.w - 1], line - side - s.w);
+    }
+}
+
 // The first of the file's two pictures that SceShell has the memory for.
 int load(const char* path) {
+    float photo = sonysPhotoWide();
+    if (photo > 4096) {  // no surface is as wide
+        logLine("wallpaper: Sony's photo is too wide to allow for, the peel's picture is stretched");
+        photo = 0;
+    }
+    if (!sceClibStrcmp(path, OWN_PICTURE_FILE)) path = ownFile(photo);
     const SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
     if (fd < 0) {
         logLine("wallpaper: %s not opened (0x%08X), Sony's blue stays", path, (unsigned)fd);
@@ -254,18 +311,23 @@ int load(const char* path) {
             break;
         }
         at += sizeof(h) + bytesOf(s);
-        uint8_t* mem = memoryFor(s);
+        const int side = photo > 960 && h.shown <= 960 ? (int)((photo - 960) * s.w / 1920 + 0.5f) : 0;
+        uint8_t* mem = memoryFor(s, side);
         if (!mem) {
             logLine("wallpaper: no memory for %dx%d: %s", s.w, s.h, i ? "Sony's blue stays" : "the smaller one instead");
             continue;
         }
-        if (!readAll(fd, mem, bytesOf(s))) {
+        const uint32_t pixels = s.w * s.h;
+        if (!readAll(fd, mem, kPalette) || !readAll(fd, mem + roomFor(s, side) - pixels, pixels)) {
             logLine("wallpaper: %s not read, Sony's blue stays", path);
             paf_<FreeFn>(W_FREE)(g_device, mem);
             break;
         }
         g_memory = mem;
         g_size = &s;
+        spread(mem + kPalette, s, side);
+        g_side = side;
+        g_wide = photo > 960 ? photo : 960;
         result = JOB_LOADED;
     }
     sceIoClose(fd);
@@ -317,20 +379,20 @@ int holders(Surface* s) {
 Surface* surfaceOver(int w, int h, uint8_t* pixels, const float* scale = NULL) {
     void* mem = paf_<NewFn>(W_NEW)(kSurfaceSize);
     if (!mem) return NULL;
-    // Linear, one page, one level; a line is the width (a multiple of 8).
+    // Linear, one page, one level; a line is the width, made a multiple of 8.
     paf_<SurfaceFn>(W_SURFACE)(mem, w, h, kIndex8, kLinear, 1, pixels, 0, 1, 0);
     Surface* s = (Surface*)mem;
     paf_<RefFn>(W_ADDREF)(s);
     const int rc = paf_<AttachFn>(W_ATTACH)(s, &g_clut);
     // The GPU's own words, as sceGxmTextureGetData and GetPalette read them.
     const uint32_t* t = paf_<RawFn>(W_RAW)(s);
-    // How much of the texture is the picture: all of it, as the lines have no
-    // more in them. PAF takes it from here each time it draws the page turn.
+    // How much of the texture is the picture: all but what a line has more. PAF
+    // takes it from here each time it draws the page turn.
     float* const all = (float*)((uint8_t*)s + kSurfaceScale);
     if (rc >= 0 && paf_<PagePtrFn>(W_PAGE_PTR)(s, 0) == pixels && t && (t[2] & ~3u) == (uint32_t)(uintptr_t)pixels &&
-        t[3] << 6 == (uint32_t)(uintptr_t)g_memory && (!scale || (all[0] == 1 && all[1] == 1))) {
+        t[3] << 6 == (uint32_t)(uintptr_t)g_memory && (!scale || (all[0] > 0.9f && all[0] <= 1 && all[1] == 1))) {
         if (scale) {
-            all[0] = scale[0];
+            all[0] *= scale[0];
             all[1] = scale[1];
         }
         return s;
@@ -361,8 +423,13 @@ bool makeSurfaces() {
     paf_<RefFn>(W_CLUT_ADDREF)(g_clut);
     uint8_t* pixels = g_memory + kPalette;
     const Size& s = *g_size;
-    g_whole = surfaceOver(s.w, s.h, pixels);
-    if (g_whole) g_behind = surfaceOver(s.w, s.h - s.bar, pixels + s.bar * s.w);
+    const int cols = s.w + 2 * g_side;
+    g_whole = surfaceOver(cols, s.h, pixels);
+    // Until SceShell has its photo the page is the whole of its texture: ours is the middle
+    // 960 of the screen then, to the 16 pixels a texture can begin at.
+    const float seen = 960 / g_wide, scale[2] = {seen, 1};
+    const int from = (int)(cols * (1 - seen) / 2) & ~15;
+    if (g_whole) g_behind = surfaceOver(cols, s.h - s.bar, pixels + s.bar * lineOf(s, g_side) + from, scale);
     return g_behind != NULL;
 }
 
@@ -422,12 +489,13 @@ void showBehind() {
             paf_<RefFn>(W_RELEASE)(g_fitted);
             g_fitted = NULL;
         }
-        if (peelFit(part, s.w, s.h, s.bar, &fit)) {
+        if (peelFit(part, s.h, s.bar, &fit)) {
             const float scale[2] = {fit.across, fit.down};
-            if (!g_fitted) g_fitted = surfaceOver(s.w, fit.rows, g_memory + kPalette + fit.first * s.w, scale);
+            if (!g_fitted) g_fitted = surfaceOver(s.w + 2 * g_side, fit.rows, g_memory + kPalette + fit.first * lineOf(s, g_side), scale);
             if (g_fitted) show = g_fitted;
         }
-        if (show != g_fitted) logLine("wallpaper: the start screen's photo can't be allowed for, the peel's picture is stretched");
+        if (show != g_fitted || !samePhotoWide(peelPhotoWide(part), g_wide))
+            logLine("wallpaper: the start screen's photo can't be allowed for, the peel's picture is stretched");
     }
     sceClibMemcpy(g_part, part, sizeof(g_part));
     paf_<SetBehindFn>(W_SET_BEHIND)(&show);
@@ -435,8 +503,8 @@ void showBehind() {
     g_nextBack = 0;
     g_backSaid = false;
     const int k = 100000;
-    logLine("wallpaper: shown behind the peel (%dx%d; the page is %d %d %d %d of its texture, rows from %d, scale %d %d)", g_size->w,
-            g_size->h, (int)(part[0] * k), (int)(part[1] * k), (int)(part[2] * k), (int)(part[3] * k), fit.first,
+    logLine("wallpaper: shown behind the peel (%dx%d, %d wide; the page is %d %d %d %d of its texture, rows from %d, scale %d %d)", g_size->w,
+            g_size->h, (int)(g_wide + 0.5f), (int)(part[0] * k), (int)(part[1] * k), (int)(part[2] * k), (int)(part[3] * k), fit.first,
             (int)(fit.across * k), (int)(fit.down * k));
 }
 
@@ -474,6 +542,11 @@ void wallpaperScreen() {
         g_want = WALLPAPER_DEFAULT;
         return;
     }
+    // Another photo of Sony's since it was read: made for that one, once nothing has it.
+    if (g_behind) {
+        const float photo = sonysPhotoWide(), wide = photo > 960 && photo <= 4096 ? photo : 960;
+        if (!samePhotoWide(wide, g_wide)) g_have = WALLPAPER_DEFAULT;
+    }
     g_active = true;
     g_tries = 5;  // a picture can be moved here, or made, after the first start screen
     g_nextTry = 0;
@@ -485,11 +558,11 @@ void wallpaperGone() {
     g_goneAt = sceKernelGetProcessTimeWide();
 }
 
-bool wallpaperStays() { return g_shown && wallpaperPasscodeUnder(); }
-
 paf::graph::Surface* wallpaperPicture() {
     return g_behind && g_have == g_want ? g_whole : NULL;
 }
+
+float wallpaperWide() { return g_wide; }
 
 void wallpaperTick() {
     const bool ready = wallpaperPicture() != NULL;
@@ -499,7 +572,8 @@ void wallpaperTick() {
         readAhead(now);
     }
     const bool ahead = now < g_ahead;
-    wallpaperPasscodeTick(ahead ? NULL : wallpaperPicture());
+    // (One that comes during a peel can't be behind it any more, so not under it either.)
+    wallpaperPasscodeTick(ahead || (g_screen && !g_shown && peelMoving()) ? NULL : wallpaperPicture());
     if (!g_active) return;  // Default
     if (g_job == JOB_RUNNING) return;
     if (g_job != JOB_NONE) {

@@ -13,7 +13,7 @@
 // Not there: the page has no picture (one of Sony's waves) or it isn't made
 // yet, and Sony's own blue stays.
 #define HOME_PICTURE_FILE PICTURE_DIR "/wallpaper_home.p8"
-// What it was made from, in a line: "1 <the picture's path> ..." or "1 wave <n>".
+// What it was made from, in a line: "2 <the picture's path> ..." (1 before 2.1) or "1 wave <n>".
 #define HOME_PICTURE_FROM PICTURE_DIR "/wallpaper_home.txt"
 const int kHomeLine = 640;  // room for the line
 
@@ -43,5 +43,5 @@ struct HomeBox {
 int homeBoxFind(const HomeFile& db, bool followed, int language, bool anyName, uint8_t* work, HomeBox* box, uint16_t* name, int room);
 bool homeBoxSame(const HomeBox& a, const HomeBox& b);
 // The small picture of that line: 0 read, 1 to be made, under 0 none can be.
-int homeBoxRead(const char* line, uint8_t* out, SmallSize* is);
+int homeBoxRead(const char* line, uint8_t* out, SmallSize* is, uint8_t* work, int (*idle)(void*), void* arg);
 void homeBoxKeep(const char* line, const uint8_t* picture);  // kThumbSize bytes

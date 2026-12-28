@@ -1086,9 +1086,9 @@ SceInt64 threadCpuTime() {
 // without an album). A file holds the path, size and time of the song it came
 // from (that song changed or gone, the cover is made again) and the small
 // PNG. The oldest go once there are more than kSavedMax. Covers saved by
-// 1.0.x (".ssc", one a song) are deleted as they are come across. An album
+// 1.0.x (".ssc", one a song) are deleted as they are come across. A song
 // whose cover can't be shown (none, or one that can't be read: a progressive
-// JPEG, say) is kept too, as a file with no PNG, so its songs show the
+// JPEG, say) is kept too, as a file with no PNG, so it shows the
 // no-cover square at once instead of being looked for again.
 #define COVER_DIR DATA_DIR "/covers"
 #define COVER_EXT ".cov"
@@ -1155,6 +1155,14 @@ uint32_t albumKey(const Want& w) {
     return a ? a : 1;
 }
 
+// And the key of a song that has no cover: always its own, never its album's, as
+// another song of the album can have one.
+uint32_t noneKey(const Want& w) {
+    uint32_t a, b;
+    coverKey(w.title, "", w.artist, a, b);
+    return a ? a : 1;
+}
+
 bool songStat(const char* path, uint64_t& size, uint64_t& time) {
     SceIoStat st;
     sceClibMemset(&st, 0, sizeof(st));
@@ -1178,21 +1186,19 @@ bool savedHeadFresh(SceUID fd, SavedHead& h, uint32_t cap) {
            time == ((uint64_t)h.songTimeHi << 32 | h.songTimeLo);
 }
 
-// True when the cover in file name is there and up to date.
+// True when a cover is in file name and up to date.
 bool savedFresh(const char* name) {
     const SceUID fd = sceIoOpen(name, SCE_O_RDONLY, 0);
     if (fd < 0) return false;
     SavedHead h;
-    const bool fresh = savedHeadFresh(fd, h, pngSize(kCoverSide, kCoverSide, 3));
+    const bool fresh = savedHeadFresh(fd, h, pngSize(kCoverSide, kCoverSide, 3)) && h.pngSize;
     sceIoClose(fd);
     return fresh;
 }
 
-// w's saved cover into m: true when there is one and its song is unchanged
-// (m.kind COVER_NONE: the album has no cover that can be shown).
-bool loadSaved(const Want& w, CoverMail& m, uint32_t cap) {
-    char name[96];
-    savedName(w, name, sizeof(name));
+// The saved cover in file name into m: true when there is one and its song is
+// unchanged (m.kind COVER_NONE: that song has no cover that can be shown).
+bool loadSavedAs(const char* name, CoverMail& m, uint32_t cap) {
     const SceUID fd = sceIoOpen(name, SCE_O_RDONLY, 0);
     if (fd < 0) return false;
     SavedHead h;
@@ -1223,6 +1229,19 @@ bool loadSaved(const Want& w, CoverMail& m, uint32_t cap) {
     return true;
 }
 
+// w's: its album's, or that it has none itself.
+bool loadSaved(const Want& w, CoverMail& m, uint32_t cap) {
+    char name[96];
+    savedName(w, name, sizeof(name));
+    if (loadSavedAs(name, m, cap)) {
+        if (m.kind != COVER_NONE || blank(w.album)) return true;
+        sceIoRemove(name);  // before 2.1 a song without one said so for its album
+    }
+    if (blank(w.album)) return false;
+    savedNameOf(w.title, "", w.artist, name, sizeof(name));
+    return loadSavedAs(name, m, cap);
+}
+
 // Deletes the oldest saved covers once there are more than kSavedMax (at
 // most 32 at a time; this runs every 25 covers saved), and 1.0.x's covers.
 // How many are left.
@@ -1245,7 +1264,7 @@ int pruneSaved() {
             sceIoRemove(path);
             continue;
         }
-        if (sceClibStrcmp(e.d_name + len - 4, COVER_EXT) || e.d_stat.st_size < 1024) continue;  // not a cover
+        if (sceClibStrcmp(e.d_name + len - 4, COVER_EXT)) continue;  // not a cover
         count++;
         const uint64_t t = when(e.d_stat.st_mtime);
         int slot = olds < 32 ? olds++ : -1;
@@ -1318,6 +1337,12 @@ void saveCover(const Want& w, const char* songPath, const uint8_t* png, uint32_t
     saveCoverAs(name, songPath, png, size);
 }
 
+void saveNone(const char* title, const char* artist, const char* songPath) {
+    char name[96];
+    savedNameOf(title, "", artist, name, sizeof(name));
+    saveCoverAs(name, songPath, NULL, 0);
+}
+
 // The picture of the song at path (where t says it is) made a small PNG in a
 // block of its own: its size (0 for none) and the block (uid, png). Reading
 // the file at SceShell's default priority when raise is set (a song asked
@@ -1377,10 +1402,10 @@ uint32_t smallCover(const Tag& t, const char* path, bool raise, SceUID& pngUid, 
 // The cover of w as a small PNG, or none (the jacket then).
 CoverMail findCover(const Want& w) {
     CoverMail m = {COVER_NONE, -1, NULL, 0};
-    const uint32_t wanted = albumKey(w);
+    const uint32_t wanted = albumKey(w), none = noneKey(w);
     for (int i = 0; i < kRemembered; i++) {
         const Remembered& r = g_remembered[i];
-        if (!r.key || r.key != wanted) continue;
+        if (!r.key || r.key != (r.data ? wanted : none)) continue;
         logLine("song \"%s\": cover remembered", w.title);
         if (!r.data) return m;  // no cover, as before
         uint8_t* copy = NULL;
@@ -1401,7 +1426,7 @@ CoverMail findCover(const Want& w) {
             logLine(m.kind == COVER_NONE ? "song \"%s\": no cover to show, as found earlier (%d ms)"
                                          : "song \"%s\": cover saved earlier (%d ms)",
                     w.title, (int)(sceKernelGetProcessTimeWide() - t) / 1000);
-            remember(wanted, m.data, m.size);
+            remember(m.kind == COVER_NONE ? none : wanted, m.data, m.size);
             return m;
         }
     }
@@ -1437,8 +1462,8 @@ CoverMail findCover(const Want& w) {
     }
     if (!g_tag.picSize) {
         logLine("song \"%s\": no cover", w.title);
-        remember(wanted, NULL, 0);
-        saveCover(w, g_path, NULL, 0);
+        remember(none, NULL, 0);
+        saveNone(w.title, w.artist, g_path);
         return m;
     }
     SceUID pngUid;
@@ -1454,8 +1479,8 @@ CoverMail findCover(const Want& w) {
                     ci.error == 37 ? ": progressive JPEG" : ci.error == 100 ? ": interlaced PNG" : "",
                     (int)freeUserMemory() >> 10);
         if (!sceClibStrcmp(g_smallWhy, "picture") || !sceClibStrcmp(g_smallWhy, "too big")) {
-            remember(wanted, NULL, 0);
-            saveCover(w, g_path, NULL, 0);  // it stays so
+            remember(none, NULL, 0);
+            saveNone(w.title, w.artist, g_path);  // it stays so
         }
         return m;
     }
@@ -1795,8 +1820,7 @@ void passFile(int kind, const SceIoStat& st) {
         return;
     }
     if (!tag.picSize) {
-        p.none++;
-        saveCoverAs(name, g_passPath, NULL, 0);
+        p.none++;  // (kept only for a song that is played: there can be thousands)
         list(le);
         return;
     }
@@ -1815,8 +1839,6 @@ void passFile(int kind, const SceIoStat& st) {
         // Short of memory now: tried again next time. A picture that can't
         // be read stays unread, kept so.
         if (sceClibStrcmp(g_smallWhy, "memory")) list(le);
-        if (!sceClibStrcmp(g_smallWhy, "picture") || !sceClibStrcmp(g_smallWhy, "too big"))
-            saveCoverAs(name, g_passPath, NULL, 0);
         return;
     }
     saveCoverAs(name, g_passPath, png, pngLen);
@@ -1918,7 +1940,9 @@ int coverThread(SceSize, void*) {
             if (m.uid >= 0) ssm_sceKernelFreeMemBlock(m.uid);
             continue;
         }
-        if (newAlbum) last = w;
+        // The next song of the album has the same cover: only when there was one.
+        if (newAlbum && m.kind == COVER_IMAGE) last = w;
+        else if (newAlbum) sceClibMemset(&last, 0, sizeof(last));
         m.seq = seq;
         g_mail = m;
         __sync_synchronize();

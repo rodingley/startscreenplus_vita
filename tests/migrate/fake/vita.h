@@ -59,6 +59,8 @@ int taiGetModuleExportFunc(const char* module, uint32_t lib, uint32_t nid, uintp
 int sceAppMgrGetRunningAppIdListForShell(SceInt32* ids, int n);
 SceUID sceAppMgrGetProcessIdByAppIdForShell(SceInt32 id);
 int sceAppMgrGetNameById(SceUID pid, char* name);
+enum { SCE_APPMGR_APP_PARAM_CATEGORY = 8 };
+int sceAppMgrAppParamGetString(int pid, int param, char* s, SceSize n);
 int scePowerIsLowBattery();
 int scePowerIsPowerOnline();
 inline SceInt64 sceKernelGetProcessTimeWide() { return 0; }
@@ -74,6 +76,8 @@ inline int sceKernelExitDeleteThread(int) { return 0; }
 #define sceClibMemcpy memcpy
 #define sceClibMemmove memmove
 #define sceClibMemcmp memcmp
+int sceRegMgrGetKeyInt(const char* where, const char* name, int* value);
+#define sceClibStrcmp strcmp
 #define sceClibStrncmp strncmp
 #define sceClibStrnlen strnlen
 inline int sceClibSnprintf(char* out, size_t cap, const char* fmt, ...) {

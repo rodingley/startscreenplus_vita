@@ -53,7 +53,7 @@ extern "C" int scePowerCancelRequest(void);                  // nor this one
 
 namespace {
 
-#define OWN_PICTURE_NEW OWN_PICTURE_FILE ".new"
+#define OWN_PICTURE_NEW OWN_PICTURE_FILE ".new"  // either file's, until it is whole
 
 // ── Sony's functions, looked up when a picture is picked ────────────────────
 struct DialogFn {
@@ -241,7 +241,7 @@ int state() { return __atomic_load_n(&g_state, __ATOMIC_ACQUIRE); }
 void setState(int s) { __atomic_store_n(&g_state, s, __ATOMIC_RELEASE); }
 
 // A new file first, then in the old one's place.
-bool save(const uint8_t* data, int size) {
+bool save(const char* path, const uint8_t* data, int size) {
     sceIoMkdir("ur0:data", 0777);
     sceIoMkdir(PICTURE_DIR, 0777);
     const SceUID fd = sceIoOpen(OWN_PICTURE_NEW, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
@@ -257,13 +257,32 @@ bool save(const uint8_t* data, int size) {
         if (at == size) rc = closed;
         else if (rc >= 0) rc = -1;
         if (rc >= 0) {
-            sceIoRemove(OWN_PICTURE_FILE);
-            rc = sceIoRename(OWN_PICTURE_NEW, OWN_PICTURE_FILE);
+            // The picture before's whole one goes only now: until here nothing of it has.
+            if (!sceClibStrcmp(path, OWN_PICTURE_FILE)) sceIoRemove(OWN_PICTURE_WHOLE_FILE);
+            sceIoRemove(path);
+            rc = sceIoRename(OWN_PICTURE_NEW, path);
         }
         if (rc < 0) sceIoRemove(OWN_PICTURE_NEW);
     }
     if (rc < 0) logLine("own picture: not saved (0x%08X)", (unsigned)rc);
     return rc >= 0;
+}
+
+// Both files of the picture. in: all of it, w x h before it was made smaller.
+bool makeFiles(const RgbaPicture& in, int w, int h, uint8_t* out, void* work) {
+    const bool turned = in.orientation >= 5 && in.orientation <= 8;
+    const int shown = turned ? wholeWidth(h, w) : wholeWidth(w, h);
+    const SceInt64 from = sceKernelGetProcessTimeWide();
+    if (!makeOwnPicture(in, out, work)) {
+        logLine("own picture: not made");
+        return false;
+    }
+    if (!save(OWN_PICTURE_FILE, out, kOwnPictureSize)) return false;
+    // Without this one the picture is still shown, only a little bigger than Sony's.
+    const bool whole = shown && makeOwnPicture(in, out, work, shown) && save(OWN_PICTURE_WHOLE_FILE, out, kOwnPictureSize);
+    logLine("own picture: made from %d x %d (of %d x %d), %d wide when whole%s, in %d ms", in.width, in.height, w, h, shown,
+            shown && !whole ? ": not made" : "", (int)((sceKernelGetProcessTimeWide() - from) / 1000));
+    return true;
 }
 
 // What PAF found wrong with the picture, as Sony's job takes it.
@@ -273,7 +292,7 @@ uint32_t wrongWithIt() {
     return e == 0x80AF5500 ? WRONG_KIND : e == 0x80AF5501 ? WRONG_DATA : e == 0x80AF5507 ? WRONG_MEMORY : WRONG_OTHER;
 }
 
-// The picture's pixels made into the file, in out. heap is a PAF HeapAllocator.
+// The picture's pixels made into its files, in out. heap is a PAF HeapAllocator.
 bool decode(void* heap, int64_t heapSize, uint8_t* out, void* work) {
     typedef void (*OpenFn)(Image*, const char*, void*, int, int64_t, uint32_t);
     typedef void (*ExtentFn)(Extent*, const void*);
@@ -324,8 +343,7 @@ bool decode(void* heap, int64_t heapSize, uint8_t* out, void* work) {
                 logLine("own picture: decoded at %d x %d, %u bytes a row, %u bytes: not as expected", is.width, is.height,
                         (unsigned)pitch, (unsigned)b.size);
             const RgbaPicture p = {b.data, is.width, is.height, (int)pitch, g_info.s.orientation};
-            ok = sane && makeOwnPicture(p, out, work);
-            if (sane && !ok) logLine("own picture: not made");
+            ok = sane && makeFiles(p, whole.width, whole.height, out, work);
         } else {
             logLine("own picture: can't be decoded: %d x %d, mode %d, orientation %d, type %d", whole.width, whole.height, mode,
                     g_info.s.orientation, g_info.s.type);
@@ -354,10 +372,12 @@ int makeBigPng(uint8_t* out, void* work) {
         if (allocateMore(b, "StartScreenPlusPng", kBigPngSize + kBigPngWork)) {
             uint8_t* const pixels = (uint8_t*)b.base;
             made = bigPngRead(file, pixels, pixels + kBigPngSize) ? 1 : -1;
-            const RgbaPicture p = {pixels, kBigPngW, kBigPngH, kBigPngW * 4, 1};
-            if (made > 0 && !makeOwnPicture(p, out, work)) made = -1;
-            release(b);
+            int atW, atH;
+            bigPngAt(w, h, &atW, &atH);
+            const RgbaPicture p = {pixels, atW, atH, atW * 4, 1};
             if (made < 0) g_wrong = WRONG_DATA;
+            else if (!makeFiles(p, w, h, out, work)) made = -1;
+            release(b);
         } else {
             made = -1;
             g_wrong = WRONG_MEMORY;
@@ -385,9 +405,8 @@ bool makeFile() {
     const int png = makeBigPng((uint8_t*)own.base, (uint8_t*)own.base + kOwnPictureSize);
     if (png) {
         if (mounted >= 0) sceAppMgrUmount(mount);
-        const bool saved = png > 0 && save((const uint8_t*)own.base, kOwnPictureSize);
         release(own);
-        return saved;
+        return png > 0;
     }
     // Sony's job has 10 MB.
     static const int kSizes[] = {10 << 20, 8 << 20, 6 << 20};
@@ -408,7 +427,6 @@ bool makeFile() {
         g_wrong = WRONG_MEMORY;
     }
     if (mounted >= 0) sceAppMgrUmount(mount);
-    ok = ok && save((const uint8_t*)own.base, kOwnPictureSize);
     release(own);
     return ok;
 }
