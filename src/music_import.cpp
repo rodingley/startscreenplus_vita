@@ -48,6 +48,7 @@
 #include "m4a.h"
 #include "migrate.h"
 #include "music_import.h"
+#include "song_notice.h"
 
 void logLine(const char* fmt, ...);  // main.cpp
 // sysmem_stub.S
@@ -570,6 +571,21 @@ enum Result {
 };
 
 int g_workSize = M4A_WORK;  // the memory at work
+char g_addedTitle[256];     // the last song added, its notification still to come
+int g_full;                 // what stopped the last one: NOTICE_CARD_FULL, NOTICE_LIST_FULL or 0
+char g_fullTitle[256];
+int g_fullTold;             // said already: once, until a song goes in again
+
+void cantAdd(int full, const char* title) {
+    g_full = full;
+    sceClibSnprintf(g_fullTitle, sizeof(g_fullTitle), "%s", title);
+}
+// Too full for a file of that many bytes (its own gone again), and Sony's copy of it.
+bool cardFull(uint64_t bytes) {
+    uint64_t room = 0, left = 0;
+    return sceAppMgrGetDevInfo("ux0:", &room, &left) >= 0 && left < 16 * 1024 * 1024 + bytes;
+}
+
 Result addSong(uint8_t* work) {
     const Song& s = g_oldest;
     const MusicApp& app = kApps[g_list.waitingApp];
@@ -615,7 +631,10 @@ Result addSong(uint8_t* work) {
     // left alone after a few times.
     a.size = 0;
     a.state = asked(tries + 1);
-    if (!writeSong(at)) return SONG_LATER;
+    if (!writeSong(at)) {
+        if (cardFull(0)) cantAdd(NOTICE_CARD_FULL, s.title[0] ? s.title : s.id);
+        return SONG_LATER;
+    }
     tempPath(s, path, sizeof(path));
     M4aTags tags = {s.title[0] ? s.title : s.id, s.artist, s.album};
     M4aInfo info;
@@ -626,6 +645,7 @@ Result addSong(uint8_t* work) {
         logLine("music app: \"%s\" from %s: %s (%u frames, %u bytes over)", s.title, app.name,
                 made == M4A_NOT_AAC ? "not AAC the Music app plays" : "a file not read or written",
                 (unsigned)info.frames, (unsigned)info.skipped);
+        if (made != M4A_NOT_AAC && cardFull(st.st_size)) cantAdd(NOTICE_CARD_FULL, tags.title);
         a.state = made == M4A_NOT_AAC ? (uint8_t)REFUSED : asked(tries);
         return writeSong(at) && made == M4A_NOT_AAC ? SONG_DONE : SONG_LATER;
     }
@@ -660,8 +680,11 @@ Result addSong(uint8_t* work) {
     else logLine("music app: \"%s\" NOT added (0x%08X)", s.title, (unsigned)rc);
     if (rc >= 0) {
         a.state = ADDED;
+        sceClibSnprintf(g_addedTitle, sizeof(g_addedTitle), "%s", tags.title);
         return writeSong(at) ? SONG_DONE : SONG_LATER;
     }
+    if (rc == EXPORT_NO_SPACE) cantAdd(NOTICE_CARD_FULL, tags.title);
+    if (rc == EXPORT_FULL_LIST) cantAdd(NOTICE_LIST_FULL, tags.title);
     // Whatever it left is looked for, and removed, before the next try.
     const bool notTheSong = rc == EXPORT_FULL_LIST || rc == EXPORT_BUSY || rc == EXPORT_NO_SPACE ||
                             rc == EXPORT_NOT_WRITTEN || rc == EXPORT_CANCELLED || rc == EXPORT_NO_CARD ||
@@ -789,6 +812,12 @@ int importThread(SceSize, void*) {
                 p = onePass((uint8_t*)base, (Added*)((uint8_t*)base + g_workSize));
                 if (p == MORE) next = kLook;
             } while (p == MORE && !notNow());
+            // One for all that were added in one go: not one each, a new list can bring dozens.
+            if (g_addedTitle[0]) g_fullTold = 0;
+            if (g_full && g_full != g_fullTold) songNoticePost(g_fullTold = g_full, g_fullTitle);
+            else if (g_addedTitle[0]) songNoticePost(NOTICE_ADDED, g_addedTitle);
+            g_addedTitle[0] = 0;
+            g_full = 0;
             sceKernelChangeThreadPriority(sceKernelGetThreadId(), kLowest);
         }
         if (uid >= 0) ssm_sceKernelFreeMemBlock(uid);

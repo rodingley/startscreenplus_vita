@@ -389,6 +389,8 @@ bool download(const char* tag, const char* temp, int& size) {
             if (0x20 + i >= size && 0x20 + i < size + n) ((uint8_t*)&whole)[i] = (uint8_t)g_buf[0x20 + i - size];
         size += n;
     }
+    // On the storage itself before the old one goes, as Sony's pictures are (0x1157D4 in Settings).
+    if (fd >= 0 && ok && sceIoSyncByFd(fd, 0) < 0) ok = false;
     if (fd >= 0 && sceIoClose(fd) < 0) ok = false;
     close(r);
     // One cut short would load no more, this updater with it.

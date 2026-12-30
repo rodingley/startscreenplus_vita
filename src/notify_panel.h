@@ -49,10 +49,15 @@ bool ownSound(paf::ui::Widget* button);
 void clickLanded(paf::ui::Widget* button);
 void clickSoon(paf::ui::Widget* button);
 void clickTick(bool screenAlive);
+// One of Sony's common sounds, by its number, after a button's click still to come.
+void commonSoon(int number);
 // The custom theme's notification colours (red, green, blue, alpha, 0 to 1),
 // as Sony's rows take them, for this start screen; false without a custom
 // theme. A background with alpha 0 is none.
 bool notifyThemeColours(float border[4], float bg[4], float font[4]);
+const float kFrameAlpha = 0.24f;  // without one: the outline's white, as Sony draws it round the notifications
+// Its new notifications' glow's (R, G, B, A), until the next start screen: NULL without one.
+const uint8_t* notifyThemeGlow();
 
 // The start screen's four panel slots, in screen pixels
 // with the status bar (picture y + 32): each panel's glass 386 x 212 from
@@ -70,3 +75,5 @@ void placeMusicPanel(float contentLeft, float contentTop);
 // Defined in main.cpp: the music panel's play button on this start screen
 // (there with the panel hidden too), NULL when there is none.
 paf::ui::Widget* musicButton();
+// One of PAF's own timers, for what moves or changes size: how long, and which curve.
+void* pafTimer(float ms, int curve);

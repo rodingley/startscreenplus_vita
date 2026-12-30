@@ -12,6 +12,10 @@
  * removed, the line first; the line is written, only if there is none; the
  * file gets its name, only if there is none; and with another's line there by
  * then, both go. tests/home_picture runs the two against each other.
+ *
+ * SceShell keeps the last few it had in place (HOME_KEPT), so going back to one is a rename.
+ * It takes the line first, so the file is that line's unless another's line is there after:
+ * then it isn't kept.
  */
 
 #include <psp2/io/fcntl.h>
@@ -105,6 +109,28 @@ const char kNone[] = "\nnone";
 
 // It begins with 1, or for a picture with 2: those are made by the photos' converter
 // since 2.1 (or go in as they are), and one made before is made again.
+// The Vita copies the pictures of a PlayStation Store theme there each time that is put on,
+// under the same names: their date says nothing, what is in them does (32 pieces of it, the
+// last bytes too, where a PNG has its check).
+const char kCopied[] = "ur0:shell/theme/";
+bool sumOf(const char* path, uint32_t size, uint32_t* sum) {
+    const int kPieces = 32, kPiece = 512;
+    uint8_t piece[kPiece];
+    const SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0) return false;
+    uint32_t h = 2166136261u;
+    bool ok = true;
+    for (int i = 0; ok && i < kPieces; i++) {
+        const uint32_t at = size > (uint32_t)kPiece ? (uint32_t)((uint64_t)(size - kPiece) * i / (kPieces - 1)) : 0;
+        const int n = sceIoPread(fd, piece, kPiece, at);
+        ok = n > 0;
+        for (int k = 0; k < n; k++) h = (h ^ piece[k]) * 16777619u;
+    }
+    sceIoClose(fd);
+    *sum = h;
+    return ok;
+}
+
 // False when the picture isn't there (its card not in, or not yet).
 bool describe(const HomePage& p, char* line) {
     sceClibMemset(line, 0, kHomeLine);
@@ -119,11 +145,20 @@ bool describe(const HomePage& p, char* line) {
     const SceDateTime& t = st.st_mtime;
     sceClibSnprintf(line, kHomeLine, "2 %s %dx%d %u bytes %04d-%02d-%02d %02d:%02d:%02d", p.path, p.imageWidth,
                     p.imageHeight, (unsigned)st.st_size, t.year, t.month, t.day, t.hour, t.minute, t.second);
+    if (sceClibStrncmp(p.path, kCopied, sizeof(kCopied) - 1)) return true;
+    static char dated[kHomeLine];  // read once for each copy
+    static uint32_t sum;
+    if (sceClibStrncmp(dated, line, kHomeLine)) {
+        if (!sumOf(p.path, (uint32_t)st.st_size, &sum)) return dated[0] = 0, false;
+        sceClibMemcpy(dated, line, kHomeLine);
+    }
+    sceClibMemset(line, 0, kHomeLine);
+    sceClibSnprintf(line, kHomeLine, "2 %s %dx%d %u bytes, sum %08X", p.path, p.imageWidth, p.imageHeight, (unsigned)st.st_size, (unsigned)sum);
     return true;
 }
-void readLine(char* to, SceSize size) {
+void readLine(const char* path, char* to, SceSize size) {
     sceClibMemset(to, 0, size);
-    const SceUID fd = sceIoOpen(kFrom, SCE_O_RDONLY, 0);
+    const SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
     if (fd < 0) return;
     sceIoRead(fd, to, size - 1);
     sceIoClose(fd);
@@ -164,10 +199,63 @@ int putThere(const char* half) {
     sceIoClose(fd);
     if (!half) return 0;
     const bool named = sceIoRename(half, HOME_PICTURE_FILE) >= 0;
-    readLine(g_now, sizeof(g_now));
+    readLine(kFrom, g_now, sizeof(g_now));
     if (named && !sceClibStrncmp(g_now, g_line, sizeof(g_line))) return 0;
     removeMade();
     return -4;
+}
+
+// ── The ones from before ────────────────────────────────────────────────────
+struct KeptPaths {
+    char picture[sizeof(HOME_KEPT) + 8], line[sizeof(HOME_KEPT) + 8];
+    explicit KeptPaths(int slot) {
+        sceClibSnprintf(picture, sizeof(picture), HOME_KEPT "%d.p8", slot);
+        sceClibSnprintf(line, sizeof(line), HOME_KEPT "%d.txt", slot);
+    }
+};
+bool isThere(const char* path, SceOff size) {
+    SceIoStat st;
+    sceClibMemset(&st, 0, sizeof(st));
+    return sceIoGetstat(path, &st) >= 0 && (size < 0 || st.st_size == size);
+}
+// Which has that line's picture, or -1.
+int keptOf(const char* line) {
+    for (int i = 0; i < kHomeKept; i++) {
+        const KeptPaths kept(i);
+        readLine(kept.line, g_now, sizeof(g_now));
+        if (g_now[0] && !sceClibStrncmp(g_now, line, sizeof(g_now)) && isThere(kept.picture, kHomeFileSize)) return i;
+    }
+    return -1;
+}
+// It becomes the half file, whole. Its line goes first: a picture without one is nothing's.
+bool takeKept(int slot, const char* half) {
+    const KeptPaths kept(slot);
+    sceIoRemove(kept.line);
+    sceIoRemove(half);
+    return sceIoRename(kept.picture, half) >= 0;
+}
+int freeKept() {
+    static int oldest;
+    for (int i = 0; i < kHomeKept; i++)
+        if (!isThere(KeptPaths(i).line, -1)) return i;
+    return oldest = (oldest + 1) % kHomeKept;
+}
+// The one in place is kept, before another takes its place.
+void keepMade(int slot) {
+    static const char kTaken[] = HOME_KEPT ".new";
+    const KeptPaths kept(slot);
+    sceIoRemove(kept.line);
+    sceIoRemove(kept.picture);
+    sceIoRemove(kTaken);
+    if (sceIoRename(kFrom, kTaken) < 0) return;
+    readLine(kTaken, g_now, sizeof(g_now));
+    const bool wave = !sceClibStrncmp(g_now, "1 wave ", 7);
+    bool whole = wave || g_now[0] == '2';  // (not one of before 2.1: made again)
+    for (int i = wave ? 7 : 0; g_now[i]; i++) whole = whole && (wave ? g_now[i] >= '0' && g_now[i] <= '9' : g_now[i] != '\n');
+    whole = whole && sceIoRename(HOME_PICTURE_FILE, kept.picture) >= 0;
+    if (whole && isThere(kept.picture, kHomeFileSize) && !isThere(kFrom, -1) && sceIoRename(kTaken, kept.line) >= 0) return;
+    if (whole) sceIoRemove(kept.picture);
+    sceIoRemove(kTaken);
 }
 
 typedef int (*MakeFn)(const HomeFile& in, const HomePage& page, const HomeOut& out, uint8_t* work, int (*idle)(void*), void* arg);
@@ -223,26 +311,30 @@ bool homePictureMake(const HomeMaker& who, int page) {
     }
     if (rc < 0) return say(page, rc, "app.db not readable now", ""), false;
     if (!describe(p, g_line)) return say(page, -1, "its picture isn't there", p.path), false;
-    readLine(g_had, sizeof(g_had));
+    readLine(kFrom, g_had, sizeof(g_had));
     if (madeFrom(g_line, g_had)) return false;
     if (!p.path[0] && p.wave < 0) {  // no such page: Sony's blue
         putThere(NULL);
         return say(page, rc, "no picture of its own, Sony's blue stays", ""), false;
     }
-    rc = writeHalf(who, p);
+    const int kept = who.knowsPage ? keptOf(g_line) : -1;
+    const bool back = kept >= 0 && takeKept(kept, who.half);
+    rc = back ? 0 : writeHalf(who, p);
     if (!rc) {
         // Made meanwhile by the other: the very same, or one that knows better.
-        readLine(g_now, sizeof(g_now));
+        readLine(kFrom, g_now, sizeof(g_now));
         const bool same = madeFrom(g_line, g_now);
         if (same || (!who.knowsPage && sceClibStrncmp(g_now, g_had, sizeof(g_had)))) {
             sceIoRemove(who.half);
             return same;
         }
+        if (who.knowsPage) keepMade(kept >= 0 ? kept : freeKept());
         rc = putThere(who.half);
     }
     if (!rc) {
-        if (p.path[0]) logLine("home picture: page %d made from %.200s", page + 1, p.path);
-        else logLine("home picture: page %d made from Sony's wave %d", page + 1, p.wave);
+        const char* const how = back ? "has the one from before of" : "made from";
+        if (p.path[0]) logLine("home picture: page %d %s %.200s", page + 1, how, p.path);
+        else logLine("home picture: page %d %s Sony's wave %d", page + 1, how, p.wave);
         return true;
     }
     sceIoRemove(who.half);
@@ -261,7 +353,7 @@ namespace {
 int homePictureBox(const HomeFile& db, bool followed, uint8_t* work, HomePage* page, bool* fromFile) {
     static char line[kHomeLine];
     sceClibMemset(line, 0, sizeof(line));
-    if (followed) readLine(line, sizeof(line));
+    if (followed) readLine(kFrom, line, sizeof(line));
     *fromFile = false;
     for (int n = 0; line[0] && n < kPagesMost; n++) {
         const int rc = homeReadPage(db, n, work, page);
@@ -281,13 +373,13 @@ int homePictureBox(const HomeFile& db, bool followed, uint8_t* work, HomePage* p
 // A small file: the line, then the picture at 360 x 204. The line is written
 // last: one that is stopped at any moment has none, and is made again.
 
-int homeBoxFind(const HomeFile& db, bool followed, int language, bool anyName, uint8_t* work, HomeBox* box, uint16_t* name, int room) {
+int homeBoxFind(const HomeFile& db, bool followed, const char* theme, int language, bool anyName, uint8_t* work, HomeBox* box, uint16_t* name, int room) {
     bool fromFile = false;
     sceClibMemset(box, 0, sizeof(*box));
     const int n = homePictureBox(db, followed, work, &box->page, &fromFile);
     if (n < 0) return n;
     char* const small = box->package.path;
-    if (homeReadTitle(db, box->page.path, language, work, name, room, small, sizeof(box->package.path)) < 0) {
+    if (homeReadTitle(db, theme, language, work, name, room, small, sizeof(box->package.path)) < 0) {
         if (!anyName) return -1;
         small[0] = 0;
     }
@@ -301,7 +393,7 @@ bool homeBoxSame(const HomeBox& a, const HomeBox& b) {
 
 int homeBoxRead(const char* line, uint8_t* out, SmallSize* is, uint8_t* work, int (*idle)(void*), void* arg) {
     static char had[kHomeLine];
-    readLine(had, sizeof(had));
+    readLine(kFrom, had, sizeof(had));
     if (madeFrom(line, had)) {
         if (had[sceClibStrnlen(line, kHomeLine)]) return -2;  // none could be made
         File f = {sceIoOpen(HOME_PICTURE_FILE, SCE_O_RDONLY, 0)};

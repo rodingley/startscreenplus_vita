@@ -33,6 +33,7 @@
  * line a song, and anything that went wrong.
  */
 
+#include <psp2/appmgr.h>
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
@@ -51,13 +52,17 @@
 
 #include "cover_image.h"
 #include "home_picture_read.h"
+#include "finger.h"
+#include "music_db.h"
 #include "migrate.h"
 #include "mode_icons.h"
 #include "music_import.h"
 #include "music_modes.h"
 #include "peel.h"
+#include "song_notice.h"
 #include "settings.h"
 #include "settings_page.h"
+#include "theme_colours.h"
 #include "updater.h"
 #include "wallpaper.h"
 #include "wallpaper_passcode.h"
@@ -124,12 +129,18 @@ void logHold(int who, bool on) {
     g_holdLog = on ? g_holdLog | who : g_holdLog & ~who;
 }
 
-// The music thread, every time round.
+// The music thread, every time round, and the home picture's, a few seconds apart: the music
+// thread can be waiting for the music service, and what was held then never got out (30 Dec
+// 2026: a tap on a notification, the Music app not starting).
 void writeHeldLog() {
+    static int taken;
+    if (!__atomic_load_n(&g_heldOut, __ATOMIC_ACQUIRE) || __atomic_exchange_n(&taken, 1, __ATOMIC_ACQ_REL)) return;
     const int n = __atomic_load_n(&g_heldOut, __ATOMIC_ACQUIRE);
-    if (!n) return;
-    logWrite(g_heldLog[g_heldIn ^ 1], n);
-    __atomic_store_n(&g_heldOut, 0, __ATOMIC_RELEASE);
+    if (n) {
+        logWrite(g_heldLog[g_heldIn ^ 1], n);
+        __atomic_store_n(&g_heldOut, 0, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&taken, 0, __ATOMIC_RELEASE);
 }
 
 void logLine(const char* fmt, ...) {
@@ -285,6 +296,12 @@ void setScale(paf::ui::Widget* w, float k) { setV4(PAF_SET_SCALE, 0x10005 /* ANI
 // both panels. The clock's colour is Sony's clock's only.
 float g_ink[4] = {1, 1, 1, 1};
 void setInk(paf::ui::Widget* w) { setV4(PAF_SET_COLOR, 0x10001, w, g_ink[0], g_ink[1], g_ink[2], g_ink[3]); }
+// One of Sony's buttons, its light when pressed too: a PlaneButton's plate is its picture 0,
+// the light 1 (0x811041C2 and 0x81103C34 in libpaf).
+void inkButton(paf::ui::Widget* b) {
+    setInk(b);
+    lightHow(b->GetDrawObj(1), g_ink);
+}
 // Shown or hidden by its scale (0 shows nothing and takes no touch), with
 // calls proven at boot; a test build using PAF's Show/Hide stopped the Vita
 // at boot. And by its alpha: PAF still has the GPU draw what has a scale of 0, all
@@ -304,7 +321,8 @@ struct WStr {
     size_t count;
     uint32_t alloc;
 };
-wchar_t g_lineBuf[3][256];  // title, artist, the song's time
+const int kLineRoom = 512;
+wchar_t g_lineBuf[3][kLineRoom];  // title, artist, the song's time
 
 void showLine(paf::ui::Widget* w, const wchar_t* s, int n) {
     const WStr str = {s, (size_t)n, 0};
@@ -319,25 +337,21 @@ void showLine(paf::ui::Widget* w, const wchar_t* s, int n) {
 paf::Plugin* g_impose;
 const wchar_t* sonyString(uint32_t id);
 
-void setLineW(paf::ui::Widget* w, int slot, const wchar_t* s) {
-    wchar_t* out = g_lineBuf[slot];
-    int n = 0;
-    while (s && s[n] && n < 255) {
-        out[n] = s[n];
-        n++;
-    }
+// More of a line, from Sony's text or from UTF-8, after its first n letters: how many now.
+int addWide(wchar_t* out, int n, const wchar_t* s) {
+    while (s && *s && n < kLineRoom - 1) out[n++] = *s++;
     out[n] = 0;
-    showLine(w, out, n);
+    return n;
 }
-
-void setLine(paf::ui::Widget* w, int slot, const char* utf8) {
-    wchar_t* out = g_lineBuf[slot];
-    int n = 0;
-    for (const uint8_t* s = (const uint8_t*)utf8; *s && n < 255;) {
+int addUtf8(wchar_t* out, int n, const char* utf8) {
+    for (const uint8_t* s = (const uint8_t*)utf8; *s && n < kLineRoom - 1;) {
         uint32_t c = *s++;
-        if (c >= 0xF0) {  // outside the 16-bit range PAF text holds
-            c = '?';
-            for (int k = 0; k < 3 && (*s & 0xC0) == 0x80; k++) s++;
+        if (c >= 0xF0) {  // a pair of units, as PAF's own converter makes it (0x1BA2B2 in libpaf)
+            c &= 0x07;
+            for (int k = 0; k < 3 && (*s & 0xC0) == 0x80; k++) c = c << 6 | (*s++ & 0x3F);
+            if (c < 0x10000 || c > 0x10FFFF || n >= kLineRoom - 2) continue;
+            out[n++] = (wchar_t)(0xD800 + ((c - 0x10000) >> 10));
+            c = 0xDC00 + ((c - 0x10000) & 0x3FF);
         } else if (c >= 0xE0) {
             c = (c & 0x0F) << 12;
             if ((*s & 0xC0) == 0x80) c |= (*s++ & 0x3F) << 6;
@@ -349,7 +363,10 @@ void setLine(paf::ui::Widget* w, int slot, const char* utf8) {
         out[n++] = (wchar_t)c;
     }
     out[n] = 0;
-    showLine(w, out, n);
+    return n;
+}
+void setLine(paf::ui::Widget* w, int slot, const char* utf8) {
+    showLine(w, g_lineBuf[slot], addUtf8(g_lineBuf[slot], 0, utf8));
 }
 
 // ── Textures ────────────────────────────────────────────────────────────────
@@ -482,14 +499,61 @@ void setMusicVolume(int step) {
     if (rc < 0) logLine("music volume %d: 0x%08X", step, (unsigned)rc);
 }
 
-// The previous button, as the quick menu's (0x41B5D8 on 3.65, and the Music
-// LiveArea's, 0x1B14E8): a second or more into a song it starts the song again;
+// A press that can't be done has Sony's sound for that after the button's click, as next on
+// the last song and previous on the first have in the Music app (0x8B4E2 in NPXS10009 on
+// 3.65: common sound 13). Its words aren't shown: the panel is small (rodi's choice).
+const int kCantSound = 13;
+int g_cant;             // from the music thread: play it (atomics only)
+
+extern "C" int sceAppMgrGetStatusByName(const char* name, SceAppMgrAppStatus* status);  // (in the stubs, not in vitasdk's header)
+// Whether the player's messages are the Music app's to give, with its own sound: it is the
+// active app, as the quick menu asks (0x1CBF10 on 3.65). Not behind the start screen: it is
+// still the active one there, but takes none until it is seen again, and then gives them all
+// at once (on the Vita, 29 Dec 2026).
+bool musicAppGives() {
+    if (g_screenAlive) return false;
+    SceAppMgrAppStatus app;
+    sceClibMemset(&app, 0, sizeof(app));
+    return sceAppMgrGetStatusByName("NPXS10009", &app) == 0 && app.is_active;
+}
+
+// What the player has to say, waiting in its status (at 8): each one is given out once
+// (method 0x30011: a code, and what is behind it). No song that way, after next on the
+// last song or previous on the first (0x80100E06 and 0x80100E07), is one of them; a song
+// that can't be played is another. The first that waits, or 0.
+uint32_t playerSays() {
+    for (int i = 0; i < 10; i++) {  // it keeps ten places, some of them empty
+        const InData who = {&kPlayer, sizeof(kPlayer)};
+        uint32_t said[2] = {0, 0};
+        if (svcCall(0x30011, &who, 1, said, sizeof(said)) < 0) return 0;
+        if (said[0]) return said[0];
+    }
+    return 0;
+}
+
+// What it said before a press isn't about that press: it is about the last one sent, when
+// they come quickly, and that one's sound is due.
+SceInt64 g_sentAt;  // the music thread's: when that was
+void takeSaid(uint32_t waiting) {
+    const SceInt64 now = sceKernelGetProcessTimeWide(), before = g_sentAt;
+    g_sentAt = now;
+    if (waiting != 1 || musicAppGives()) return;
+    const uint32_t said = playerSays();
+    const bool ours = said && before && now - before < 3000000;
+    if (ours) __atomic_store_n(&g_cant, 1, __ATOMIC_RELEASE);
+    logLine("music: the player had said 0x%08X%s", (unsigned)said, ours ? ", of the press before" : "");
+}
+
+// Next and previous, as the quick menu's (0x41B610 and 0x41B5D8 on 3.65, and the Music
+// LiveArea's, 0x1B14E8). Previous, a second or more into a song, starts it again;
 // before that, the song before.
-void previousSong() {
+void stepSong(uint32_t cmd) {
     uint32_t st[0x70 / 4];
     sceClibMemset(st, 0, sizeof(st));
     const InData who = {&kPlayer, sizeof(kPlayer)};
-    if (svcCall(0x30007, &who, 1, st, sizeof(st)) < 0 || st[0x2C / 4] < 1000) return musicCommand(CMD_PREVIOUS);
+    const bool knows = svcCall(0x30007, &who, 1, st, sizeof(st)) >= 0;
+    takeSaid(knows ? st[0x08 / 4] : 0);
+    if (cmd == CMD_NEXT || !knows || st[0x2C / 4] < 1000) return musicCommand(cmd);
     const int32_t to[3] = {0, -1, -1};  // milliseconds in, and what Sony passes with it
     const InData in[2] = {{to, sizeof(to)}, who};
     const int rc = svcCall(0x3000E, in, 2, NULL, 0);
@@ -527,10 +591,11 @@ struct Now {
     int state;  // the service's play status: 1 playing, 2 paused (0 none, 10 the Music app asleep)
     bool loaded;  // a song in the shell's music player
     bool shown;   // the panel shows, as the quick menu's Music row would
-    char title[256], artist[256];  // empty: Sony's "Unknown"
+    char title[kSongText], artist[kSongText], album[kSongText];  // empty: Sony's "Unknown"
     int played, length;            // seconds (length 0: not known)
     int volume;                    // the music's own, a step of the bar (0 to kVolumeSteps)
     int modes[kModes];             // shuffle and repeat, as the service numbers them
+    bool taken;  // something else has the Vita's music (Party, say): no press works
 };
 Now g_now[2];
 volatile int g_nowIdx;
@@ -560,12 +625,13 @@ void wake(SceUID sema) {
 // The song whose cover is wanted, for the cover thread: a sequence lock (odd
 // while being written).
 struct Want {
-    char title[256], album[256], artist[256];
+    char title[kSongText], album[kSongText], artist[kSongText];
 };
 Want g_req;
 volatile int g_reqSeq;
 Want g_reqLast;  // the music thread's: the song asked for last
 volatile SceInt64 g_reqAt;  // when it was asked for
+volatile SceInt64 g_pressedAt;  // when play, next or previous was pressed, until the player has said it can't
 
 // While the music thread waits on the music service: since when. As the Vita
 // wakes from sleep the service takes seconds to answer.
@@ -603,12 +669,39 @@ void pollMusic() {
         logLine("music: the Music app is awake again");
     }
     n.state = raw != 10 ? raw : g_slept ? 10 : was.state;
+    // 10 without having slept, and not for a moment only: something else has the music.
+    static SceInt64 takenAt;
+    if (raw != 10 || g_slept) takenAt = 0;
+    else if (!takenAt) takenAt = answered;
+    n.taken = takenAt && answered - takenAt > 1000000;
+    // No song that way, or one that can't be played: only as the answer to a press here.
+    const SceInt64 pressed = g_pressedAt;
+    if (rcS >= 0 && st[0x08 / 4] == 1 && pressed && answered - pressed < 3000000) {
+        const bool itsOwn = musicAppGives();
+        const uint32_t said = itsOwn ? 0 : playerSays();
+        static SceInt64 told;
+        if (told != pressed)
+            logLine("music: the player says 0x%08X, %d ms after the press%s", (unsigned)said, (int)((answered - pressed) / 1000),
+                    itsOwn ? ": the Music app's to give" : "");
+        told = pressed;
+        if (said) {
+            g_pressedAt = 0;
+            __atomic_store_n(&g_cant, 1, __ATOMIC_RELEASE);
+        }
+    }
     // The song (6 KB from the service) only when the player has one.
     int rcT = -1;
     sceClibMemset(&g_track, 0, sizeof(g_track));
-    const bool hasSong = n.state == 1 || n.state == 2;
+    // Stopped (the end of the list) it still has one, as the quick menu's row shows: its
+    // title there, and play ready.
+    const bool stopped = rcS >= 0 && !raw && g_musicLiveArea && g_screenAlive;
+    const bool hasSong = n.state == 1 || n.state == 2 || stopped;
     if (hasSong) rcT = svcCall(0x3001B, &in, 1, &g_track, sizeof(g_track));
-    n.loaded = rcT >= 0 && hasSong;
+    // As much of each as is kept, from here on: compared, shown and looked for.
+    char* const names[3] = {g_track.title, g_track.artist, g_track.album};
+    for (char* name : names) musicDbCut(name, name, kSongText);
+    n.loaded = rcT >= 0 && hasSong && (!stopped || g_track.title[0]);
+    if (stopped && n.loaded && !was.loaded) logLine("music: stopped, \"%s\" still there", g_track.title);
     // The panel shows when the quick menu's Music row does (seen on 3.65):
     // while music plays, and while the player has a song and the Music app's
     // LiveArea is open, the app running or not, wherever the music was
@@ -621,6 +714,7 @@ void pollMusic() {
     }
     copyStr(n.title, n.loaded ? g_track.title : "", sizeof(n.title));
     copyStr(n.artist, n.loaded ? g_track.artist : "", sizeof(n.artist));
+    copyStr(n.album, n.loaded ? g_track.album : "", sizeof(n.album));
     // How far in, from the same status (milliseconds at 0x2C, as the Music
     // app reads it); the song's length from the song.
     n.played = n.loaded ? (int)(st[0x2C / 4] / 1000) : 0;
@@ -633,9 +727,9 @@ void pollMusic() {
     // A new song: its cover is looked for.
     if (n.loaded && (sceClibStrcmp(g_track.title, g_reqLast.title) || sceClibStrcmp(g_track.album, g_reqLast.album) ||
                      sceClibStrcmp(g_track.artist, g_reqLast.artist))) {
-        copyStr(g_reqLast.title, g_track.title, 256);
-        copyStr(g_reqLast.album, g_track.album, 256);
-        copyStr(g_reqLast.artist, g_track.artist, 256);
+        copyStr(g_reqLast.title, g_track.title, kSongText);
+        copyStr(g_reqLast.album, g_track.album, kSongText);
+        copyStr(g_reqLast.artist, g_track.artist, kSongText);
         g_reqAt = sceKernelGetProcessTimeWide();
         g_reqSeq++;
         __sync_synchronize();
@@ -645,8 +739,8 @@ void pollMusic() {
         wake(g_wakeCover);
     }
 
-    const bool same = n.state == was.state && n.loaded == was.loaded && n.shown == was.shown && !sceClibStrcmp(n.title, was.title) &&
-        !sceClibStrcmp(n.artist, was.artist) && n.played == was.played && n.length == was.length &&
+    const bool same = n.state == was.state && n.taken == was.taken && n.loaded == was.loaded && n.shown == was.shown && !sceClibStrcmp(n.title, was.title) &&
+        !sceClibStrcmp(n.artist, was.artist) && !sceClibStrcmp(n.album, was.album) && n.played == was.played && n.length == was.length &&
         n.volume == was.volume && !sceClibMemcmp(n.modes, was.modes, sizeof(n.modes));
     if (!same) {
         g_nowIdx ^= 1;
@@ -663,13 +757,12 @@ void pollMusic() {
 }
 
 // ── The cover ───────────────────────────────────────────────────────────────
-// The service gives no file or picture, so the cover thread finds the song in
-// ux0:music by its tags (title, then album and artist; ID3 in an MP3, iTunes'
-// in an MP4 / M4A) and reads the picture in it (the front cover first), decodes it and makes it a
-// small PNG (cover_image.cpp). The UI thread turns that into a texture with
-// PAF's own loader (Surface::Load, as Vita Shell Companion loads its covers)
-// only while the start screen is up; the texture goes with the start screen. The next song of the same album keeps
-// the picture without a search.
+// The service gives no file or picture, so the cover thread asks Sony's own list of the
+// Music app's songs (music_db.cpp), as the Music app does: it has each song's file, and
+// where in it its cover is. That is decoded and made a small PNG (cover_image.cpp). The
+// UI thread turns it into a texture with PAF's own loader (Surface::Load, as Vita Shell
+// Companion loads its covers) only while the start screen is up; the texture goes with
+// the start screen. The next song with the same cover keeps the picture.
 
 // SceSysmem, from src/sysmem_stub.S (vitasdk's stub library names vary).
 extern "C" SceUID ssm_sceKernelAllocMemBlock(const char* name, int type, SceSize size, const void* opt);
@@ -699,136 +792,7 @@ struct CoverMail {
 CoverMail g_mail;
 volatile int g_mailSeq, g_mailTaken;
 
-struct Tag {
-    char title[256], album[256], artist[256];
-    uint32_t picOff, picSize;
-    int picType;
-};
-Tag g_tag;
-char g_path[256];
-uint8_t g_io[512];
-int g_scanned;
-
-uint32_t be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 uint32_t le32(const uint8_t* p) { return (uint32_t)p[3] << 24 | p[2] << 16 | p[1] << 8 | p[0]; }
-uint32_t syncsafe(const uint8_t* p) { return (uint32_t)(p[0] & 0x7F) << 21 | (p[1] & 0x7F) << 14 | (p[2] & 0x7F) << 7 | (p[3] & 0x7F); }
-
-void putUtf8(char* out, int& o, int cap, uint32_t c) {
-    if (c < 0x80) {
-        if (o + 1 < cap) out[o++] = (char)c;
-    } else if (c < 0x800) {
-        if (o + 2 < cap) {
-            out[o++] = (char)(0xC0 | c >> 6);
-            out[o++] = (char)(0x80 | (c & 0x3F));
-        }
-    } else if (o + 3 < cap) {
-        out[o++] = (char)(0xE0 | c >> 12);
-        out[o++] = (char)(0x80 | (c >> 6 & 0x3F));
-        out[o++] = (char)(0x80 | (c & 0x3F));
-    }
-}
-
-// An ID3 text frame's text, as UTF-8 (the service's lines are UTF-8).
-void id3Text(const uint8_t* d, uint32_t n, char* out, int cap) {
-    int o = 0;
-    const int enc = n ? d[0] : 0;
-    d++;
-    n = n ? n - 1 : 0;
-    if (enc == 0) {  // ISO-8859-1
-        for (uint32_t i = 0; i < n && d[i]; i++) putUtf8(out, o, cap, d[i]);
-    } else if (enc == 3) {  // UTF-8
-        for (uint32_t i = 0; i < n && d[i] && o + 1 < cap; i++) out[o++] = (char)d[i];
-    } else {  // UTF-16, with a byte order mark (1) or big-endian (2)
-        bool be = enc == 2;
-        uint32_t i = 0;
-        if (enc == 1 && n >= 2 && ((d[0] == 0xFF && d[1] == 0xFE) || (d[0] == 0xFE && d[1] == 0xFF))) {
-            be = d[0] == 0xFE;
-            i = 2;
-        }
-        for (; i + 1 < n; i += 2) {
-            uint32_t c = be ? (uint32_t)d[i] << 8 | d[i + 1] : (uint32_t)d[i + 1] << 8 | d[i];
-            if (!c) break;
-            if (c >= 0xD800 && c < 0xE000) c = '?';
-            putUtf8(out, o, cap, c);
-        }
-    }
-    out[o] = 0;
-}
-
-// t from an MP3's ID3v2.3 or 2.4 tag; false when it has none.
-bool sameText(const char* a, const char* b);
-
-// (wanted: the title looked for; reading stops at a different one, as the
-// title comes first in nearly every tag.)
-bool readTag(const char* path, Tag& t, const char* wanted) {
-    sceClibMemset(&t, 0, sizeof(t));
-    const SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
-    if (fd < 0) return false;
-    uint8_t h[10];
-    if (sceIoRead(fd, h, 10) != 10 || h[0] != 'I' || h[1] != 'D' || h[2] != '3' || h[3] < 3 || h[3] > 4) {
-        sceIoClose(fd);
-        return false;
-    }
-    const int ver = h[3];
-    const bool unsync = h[5] & 0x80;
-    const uint32_t end = 10 + syncsafe(h + 6);
-    uint32_t pos = 10;
-    if (h[5] & 0x40) {  // an extended header
-        uint8_t e[4];
-        if (sceIoRead(fd, e, 4) != 4) {
-            sceIoClose(fd);
-            return false;
-        }
-        pos += ver == 4 ? syncsafe(e) : be32(e) + 4;
-    }
-    while (pos + 10 <= end) {
-        uint8_t f[10];
-        if (sceIoLseek(fd, pos, SCE_SEEK_SET) != (SceOff)pos || sceIoRead(fd, f, 10) != 10 || !f[0]) break;
-        const uint32_t size = ver == 4 ? syncsafe(f + 4) : be32(f + 4);
-        if (!size || size > end - pos - 10) break;  // (written so it can't wrap)
-        // Compressed or encrypted frames are left; a group byte or a data
-        // length comes before the data.
-        const uint8_t fl = f[9];
-        const bool skip = ver == 4 ? (fl & 0x0C) : (fl & 0xC0);
-        const uint32_t extra = ver == 4 ? ((fl & 0x40) ? 1 : 0) + ((fl & 0x01) ? 4 : 0) : ((fl & 0x20) ? 1 : 0);
-        const bool frameUnsync = unsync || (ver == 4 && (fl & 0x02));
-        const uint32_t dataOff = pos + 10 + extra, dataSize = size > extra ? size - extra : 0;
-        char* text = !sceClibMemcmp(f, "TIT2", 4) ? t.title : !sceClibMemcmp(f, "TALB", 4) ? t.album
-                   : !sceClibMemcmp(f, "TPE1", 4) ? t.artist : NULL;
-        if (!skip && dataSize && (text || !sceClibMemcmp(f, "APIC", 4))) {
-            const uint32_t want = dataSize < sizeof(g_io) ? dataSize : sizeof(g_io);
-            if (sceIoLseek(fd, dataOff, SCE_SEEK_SET) == (SceOff)dataOff && sceIoRead(fd, g_io, want) == (int)want) {
-                if (text) {
-                    id3Text(g_io, want, text, 256);
-                    if (text == t.title && wanted && !sameText(t.title, wanted)) break;  // another song
-                } else if (!frameUnsync) {
-                    // APIC: encoding, MIME type, picture type, description, picture.
-                    const int enc = g_io[0];
-                    uint32_t i = 1;
-                    while (i < want && g_io[i]) i++;
-                    i++;
-                    const int type = i < want ? g_io[i] : -1;
-                    i++;
-                    if (enc == 1 || enc == 2) {
-                        while (i + 1 < want && (g_io[i] || g_io[i + 1])) i += 2;
-                        i += 2;
-                    } else {
-                        while (i < want && g_io[i]) i++;
-                        i++;
-                    }
-                    if (i < want && i < dataSize && (!t.picSize || (type == 3 && t.picType != 3))) {
-                        t.picOff = dataOff + i;
-                        t.picSize = dataSize - i;
-                        t.picType = type;
-                    }
-                }
-            }
-        }
-        pos += 10 + size;
-    }
-    sceIoClose(fd);
-    return true;
-}
 
 // Equal but for case (ASCII) and spaces at either end.
 bool sameText(const char* a, const char* b) {
@@ -849,150 +813,8 @@ bool sameText(const char* a, const char* b) {
     return true;
 }
 
-bool tagMatches(const Tag& t, const Want& w) {
-    if (!t.title[0] || !sameText(t.title, w.title)) return false;
-    if (w.album[0] && t.album[0] && !sameText(t.album, w.album)) return false;
-    if (w.artist[0] && t.artist[0] && !sameText(t.artist, w.artist)) return false;
-    return true;
-}
-
-// The song files the Music app plays that carry a cover: MP3 (ID3) and
-// MP4 / M4A (iTunes-style tags). 0 for any other file.
-enum { FILE_OTHER, FILE_MP3, FILE_MP4 };
-int songFile(const char* name, int n) {
-    int dot = n - 1;
-    while (dot > 0 && name[dot] != '.') dot--;
-    if (dot <= 0 || n - dot > 5) return FILE_OTHER;
-    char e[5] = {0, 0, 0, 0, 0};
-    for (int i = dot + 1, k = 0; i < n; i++, k++) e[k] = (char)(name[i] | 32);
-    if (!sceClibStrcmp(e, "mp3")) return FILE_MP3;
-    if (!sceClibStrcmp(e, "m4a") || !sceClibStrcmp(e, "mp4") || !sceClibStrcmp(e, "m4b")) return FILE_MP4;
-    return FILE_OTHER;
-}
-
-// ── MP4 / M4A tags ──────────────────────────────────────────────────────────
-// Boxes: a 32-bit size (1: a 64-bit one follows; 0: to the end), a type,
-// then the body. Tags are in moov > udta > meta > ilst (meta has 4 bytes of
-// version and flags first in iTunes' files): ©nam, ©alb, ©ART and covr,
-// each holding a data box (4 bytes of type, 4 of locale, then the value).
-
-// The box of type inside [start, end) of fd: its body and end.
-bool findBox(SceUID fd, uint32_t start, uint32_t end, uint32_t type, uint32_t& body, uint32_t& boxEnd) {
-    for (uint32_t pos = start; pos + 8 <= end;) {
-        uint8_t h[16];
-        if (sceIoLseek(fd, pos, SCE_SEEK_SET) != (SceOff)pos || sceIoRead(fd, h, 16) < 8) return false;
-        uint32_t size = be32(h), head = 8;
-        if (size == 1) {  // 64-bit size; past 4 GB means past this file's end
-            if (be32(h + 8)) return false;
-            size = be32(h + 12);
-            head = 16;
-        } else if (size == 0) {
-            size = end - pos;
-        }
-        if (size < head || size > end - pos) return false;
-        if (be32(h + 4) == type) {
-            body = pos + head;
-            boxEnd = pos + size;
-            return true;
-        }
-        pos += size;
-    }
-    return false;
-}
-
-const uint32_t kMoov = 0x6D6F6F76, kUdta = 0x75647461, kMeta = 0x6D657461, kIlst = 0x696C7374,
-               kData = 0x64617461, kCovr = 0x636F7672, kNam = 0xA96E616D, kAlb = 0xA9616C62, kArt = 0xA9415254;
-
-bool readMp4Tag(const char* path, Tag& t) {
-    sceClibMemset(&t, 0, sizeof(t));
-    const SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
-    if (fd < 0) return false;
-    const SceOff fileSize = sceIoLseek(fd, 0, SCE_SEEK_END);
-    const uint32_t size = fileSize > 0 && fileSize < 0xFFFFFFFFll ? (uint32_t)fileSize : 0;
-    uint32_t moov = 0, moovEnd = 0, udta = 0, udtaEnd = 0, meta = 0, metaEnd = 0, ilst = 0, ilstEnd = 0;
-    bool ok = size && findBox(fd, 0, size, kMoov, moov, moovEnd);
-    // meta is in udta (iTunes) or straight in moov.
-    ok = ok && ((findBox(fd, moov, moovEnd, kUdta, udta, udtaEnd) && findBox(fd, udta, udtaEnd, kMeta, meta, metaEnd)) ||
-                findBox(fd, moov, moovEnd, kMeta, meta, metaEnd));
-    if (ok) {
-        uint8_t h[8];  // a full box (version and flags) unless its first child (hdlr) starts at once
-        const bool full = sceIoLseek(fd, meta, SCE_SEEK_SET) == (SceOff)meta && sceIoRead(fd, h, 8) == 8 &&
-                          sceClibMemcmp(h + 4, "hdlr", 4);
-        ok = findBox(fd, meta + (full ? 4 : 0), metaEnd, kIlst, ilst, ilstEnd);
-    }
-    for (uint32_t pos = ilst; ok && pos + 8 <= ilstEnd;) {
-        uint8_t h[8];
-        if (sceIoLseek(fd, pos, SCE_SEEK_SET) != (SceOff)pos || sceIoRead(fd, h, 8) != 8) break;
-        const uint32_t itemSize = be32(h), type = be32(h + 4);
-        if (itemSize < 8 || itemSize > ilstEnd - pos) break;
-        uint32_t data, dataEnd;
-        char* text = type == kNam ? t.title : type == kAlb ? t.album : type == kArt ? t.artist : NULL;
-        if ((text || type == kCovr) && findBox(fd, pos + 8, pos + itemSize, kData, data, dataEnd) && dataEnd > data + 8) {
-            const uint32_t at = data + 8, len = dataEnd - at;
-            if (text) {
-                const uint32_t n = len < 255 ? len : 255;
-                if (sceIoLseek(fd, at, SCE_SEEK_SET) == (SceOff)at && sceIoRead(fd, text, n) == (int)n) text[n] = 0;
-                else text[0] = 0;
-            } else if (!t.picSize) {
-                t.picOff = at;
-                t.picSize = len;
-                t.picType = 3;
-            }
-        }
-        pos += itemSize;
-    }
-    sceIoClose(fd);
-    return ok;
-}
-
-bool readSongTag(int kind, const Want& w) {
-    return kind == FILE_MP3 ? readTag(g_path, g_tag, w.title) : readMp4Tag(g_path, g_tag);
-}
-
-// The songs found lately, by their title, album and artist: their files are
-// looked at first, so a song or album played again needs no search.
-struct Seen {
-    uint32_t key;
-    char path[256];
-};
-Seen g_seen[16];
-int g_seenNext;
-
-uint32_t wantKey(const Want& w) {
-    uint32_t h = 2166136261u;  // FNV-1a over the three
-    const char* const parts[3] = {w.title, w.album, w.artist};
-    for (int i = 0; i < 3; i++) {
-        for (const char* c = parts[i]; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
-        h = (h ^ 0xFF) * 16777619u;
-    }
-    return h ? h : 1;
-}
-
-// g_path (n long) and the folders in it, three deep: true when the song's
-// file is found (its tag in g_tag, its path in g_path).
-volatile int g_searchFor;  // the request being looked for: the search stops when another comes
-bool scanDir(const Want& w, int n, int depth) {
-    const SceUID d = sceIoDopen(g_path);
-    if (d < 0) return false;
-    SceIoDirent e;
-    bool hit = false;
-    while (!hit && g_reqSeq == g_searchFor && sceIoDread(d, &e) > 0) {
-        int len = 0;
-        while (e.d_name[len]) len++;
-        if (!len || e.d_name[0] == '.' || n + 1 + len >= (int)sizeof(g_path)) continue;
-        g_path[n] = '/';
-        sceClibMemcpy(g_path + n + 1, e.d_name, len + 1);
-        if (SCE_S_ISDIR(e.d_stat.st_mode)) {
-            if (depth < 3) hit = scanDir(w, n + 1 + len, depth + 1);
-        } else if (const int kind = songFile(e.d_name, len)) {
-            g_scanned++;
-            hit = readSongTag(kind, w) && tagMatches(g_tag, w);
-        }
-        if (!hit) g_path[n] = 0;
-    }
-    sceIoDclose(d);
-    return hit;
-}
+// Another song asked for meanwhile: what is found for this one is dropped.
+volatile int g_searchFor;
 
 // A memory block of at least n bytes: its uid (-1 for none) and base.
 SceUID allocBlock(const char* name, uint32_t n, uint8_t** base) {
@@ -1030,11 +852,11 @@ struct BackToLowest {
 };
 
 // The last few songs' covers, kept small, so going back to one (previous,
-// or a song played again) shows its cover at once. A song without a cover is
-// remembered too (no memory). Let go when the Music app closes.
+// or a song played again) shows its cover at once. Let go when the Music app
+// closes.
 struct Remembered {
-    uint32_t key;  // wantKey; 0 for an empty slot
-    SceUID uid;    // -1 for a song without a cover
+    uint32_t key;  // shortKey; 0 for an empty slot
+    SceUID uid;
     uint8_t* data;
     uint32_t size;
 };
@@ -1082,16 +904,13 @@ SceInt64 threadCpuTime() {
 // ── Covers saved on the memory card ─────────────────────────────────────────
 // Each small cover is also kept in COVER_DIR, as the Vita's own media apps
 // keep ready-made thumbnails, so a song shows its cover at once, even after a
-// restart. One cover an album, as in the Music app (one a song for a song
-// without an album). A file holds the path, size and time of the song it came
+// restart. One cover an album while its songs have the same (coverKey). A file holds the path, size and time of the song it came
 // from (that song changed or gone, the cover is made again) and the small
 // PNG. The oldest go once there are more than kSavedMax. Covers saved by
-// 1.0.x (".ssc", one a song) are deleted as they are come across. A song
-// whose cover can't be shown (none, or one that can't be read: a progressive
-// JPEG, say) is kept too, as a file with no PNG, so it shows the
-// no-cover square at once instead of being looked for again.
+// 1.0.x (".ssc", one a song) are deleted as they are come across.
 #define COVER_DIR DATA_DIR "/covers"
-#define COVER_EXT ".cov"
+#define COVER_EXT ".jpc"
+#define COVER_OLD ".cov"  // before 2.2: one an album, whatever its songs had
 const int kSavedMax = 300;  // about 13 MB
 const char kSavedMagic[4] = {'S', 'S', 'M', 'D'};
 
@@ -1129,37 +948,32 @@ bool blank(const char* s) {
     return !*s;
 }
 
-// A cover's key: its album and artist, or, without an album, its song and
-// artist.
-void coverKey(const char* title, const char* album, const char* artist, uint32_t& a, uint32_t& b) {
+// A cover's key: its album and artist, or, without an album, its song and artist, and how
+// big its picture is: the songs of an album share one file while they have one picture,
+// and a song with another has its own, as in the Music app.
+void coverKey(const MusicDbSong& t, uint32_t& a, uint32_t& b) {
     a = 2166136261u;
     b = 0x9747B28Cu;
-    const bool byAlbum = !blank(album);
+    const bool byAlbum = !blank(t.album);
     hashText(a, b, byAlbum ? "album" : "song");
-    hashText(a, b, byAlbum ? album : title);
-    hashText(a, b, artist);
+    hashText(a, b, byAlbum ? t.album : t.title);
+    hashText(a, b, t.artist);
+    char size[12];
+    sceClibSnprintf(size, sizeof(size), "%u", (unsigned)t.coverSize);
+    hashText(a, b, size);
 }
 
 // The file for a cover.
-void savedNameOf(const char* title, const char* album, const char* artist, char* out, int cap) {
+void savedName(const MusicDbSong& t, char* out, int cap) {
     uint32_t a, b;
-    coverKey(title, album, artist, a, b);
+    coverKey(t, a, b);
     sceClibSnprintf(out, cap, COVER_DIR "/%08x%08x" COVER_EXT, (unsigned)a, (unsigned)b);
 }
-void savedName(const Want& w, char* out, int cap) { savedNameOf(w.title, w.album, w.artist, out, cap); }
 
-// The key of w's cover, for the covers kept in memory.
-uint32_t albumKey(const Want& w) {
+// The key of a cover, for the ones kept in memory and the one shown; never 0.
+uint32_t shortKey(const MusicDbSong& t) {
     uint32_t a, b;
-    coverKey(w.title, w.album, w.artist, a, b);
-    return a ? a : 1;
-}
-
-// And the key of a song that has no cover: always its own, never its album's, as
-// another song of the album can have one.
-uint32_t noneKey(const Want& w) {
-    uint32_t a, b;
-    coverKey(w.title, "", w.artist, a, b);
+    coverKey(t, a, b);
     return a ? a : 1;
 }
 
@@ -1196,18 +1010,15 @@ bool savedFresh(const char* name) {
     return fresh;
 }
 
-// The saved cover in file name into m: true when there is one and its song is
-// unchanged (m.kind COVER_NONE: that song has no cover that can be shown).
-bool loadSavedAs(const char* name, CoverMail& m, uint32_t cap) {
+// t's saved cover into m: true when there is one and the song it was made from is
+// unchanged.
+bool loadSaved(const MusicDbSong& t, CoverMail& m, uint32_t cap) {
+    char name[96];
+    savedName(t, name, sizeof(name));
     const SceUID fd = sceIoOpen(name, SCE_O_RDONLY, 0);
     if (fd < 0) return false;
     SavedHead h;
-    bool stale = !savedHeadFresh(fd, h, cap);
-    if (!stale && !h.pngSize) {
-        sceIoClose(fd);
-        m.kind = COVER_NONE;
-        return true;
-    }
+    bool stale = !savedHeadFresh(fd, h, cap) || !h.pngSize;  // (before 2.2 a song without one was kept too)
     uint8_t* png = NULL;
     SceUID uid = -1;
     if (!stale) {
@@ -1229,21 +1040,8 @@ bool loadSavedAs(const char* name, CoverMail& m, uint32_t cap) {
     return true;
 }
 
-// w's: its album's, or that it has none itself.
-bool loadSaved(const Want& w, CoverMail& m, uint32_t cap) {
-    char name[96];
-    savedName(w, name, sizeof(name));
-    if (loadSavedAs(name, m, cap)) {
-        if (m.kind != COVER_NONE || blank(w.album)) return true;
-        sceIoRemove(name);  // before 2.1 a song without one said so for its album
-    }
-    if (blank(w.album)) return false;
-    savedNameOf(w.title, "", w.artist, name, sizeof(name));
-    return loadSavedAs(name, m, cap);
-}
-
 // Deletes the oldest saved covers once there are more than kSavedMax (at
-// most 32 at a time; this runs every 25 covers saved), and 1.0.x's covers.
+// most 32 at a time; this runs every 25 covers saved), and earlier versions' covers.
 // How many are left.
 int pruneSaved() {
     struct Old {
@@ -1258,7 +1056,7 @@ int pruneSaved() {
         int len = 0;
         while (e.d_name[len]) len++;
         if (len < 5 || len >= (int)sizeof(old[0].name)) continue;
-        if (!sceClibStrcmp(e.d_name + len - 4, ".ssc")) {  // 1.0.x's
+        if (!sceClibStrcmp(e.d_name + len - 4, ".ssc") || !sceClibStrcmp(e.d_name + len - 4, COVER_OLD)) {
             char path[96];
             sceClibSnprintf(path, sizeof(path), COVER_DIR "/%s", e.d_name);
             sceIoRemove(path);
@@ -1331,46 +1129,35 @@ void saveCoverAs(const char* name, const char* songPath, const uint8_t* png, uin
     }
     if (saved++ % 25 == 0) pruneSaved();
 }
-void saveCover(const Want& w, const char* songPath, const uint8_t* png, uint32_t size) {
-    char name[96];
-    savedName(w, name, sizeof(name));
-    saveCoverAs(name, songPath, png, size);
-}
 
-void saveNone(const char* title, const char* artist, const char* songPath) {
-    char name[96];
-    savedNameOf(title, "", artist, name, sizeof(name));
-    saveCoverAs(name, songPath, NULL, 0);
-}
-
-// The picture of the song at path (where t says it is) made a small PNG in a
+// A song's picture (where Sony's list says it is in its file) made a small PNG in a
 // block of its own: its size (0 for none) and the block (uid, png). Reading
 // the file at SceShell's default priority when raise is set (a song asked
 // for), else all of it at the thread's lowest (covers made ahead).
 const char* g_smallWhy;  // why not, for the log
-uint32_t smallCover(const Tag& t, const char* path, bool raise, SceUID& pngUid, uint8_t*& png, CoverInfo& ci,
+uint32_t smallCover(const MusicDbSong& t, bool raise, SceUID& pngUid, uint8_t*& png, CoverInfo& ci,
                     int& decodeMs, int& decodeCpuMs) {
     pngUid = -1;
     png = NULL;
     sceClibMemset(&ci, 0, sizeof(ci));
     decodeMs = decodeCpuMs = 0;
     g_smallWhy = "";
-    if (t.picSize > kMaxCoverBytes) {
+    if (t.coverSize > kMaxCoverBytes) {
         g_smallWhy = "too big";
         return 0;
     }
     // The picture as it is in the file.
     uint8_t *pic = NULL, *work = NULL;
-    const SceUID picUid = allocBlock("StartScreenPlusPicture", t.picSize, &pic);
+    const SceUID picUid = allocBlock("StartScreenPlusPicture", t.coverSize, &pic);
     if (picUid < 0) {
         g_smallWhy = "memory";
         return 0;
     }
     if (raise) searchPriority(true);
-    const SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
-    bool ok = fd >= 0 && sceIoLseek(fd, t.picOff, SCE_SEEK_SET) == (SceOff)t.picOff;
-    for (uint32_t got = 0; ok && got < t.picSize;) {
-        const int r = sceIoRead(fd, pic + got, t.picSize - got);
+    const SceUID fd = sceIoOpen(t.path, SCE_O_RDONLY, 0);
+    bool ok = fd >= 0 && sceIoLseek(fd, t.coverAt, SCE_SEEK_SET) == (SceOff)t.coverAt;
+    for (uint32_t got = 0; ok && got < t.coverSize;) {
+        const int r = sceIoRead(fd, pic + got, t.coverSize - got);
         ok = r > 0;
         got += ok ? r : 0;
     }
@@ -1380,12 +1167,12 @@ uint32_t smallCover(const Tag& t, const char* path, bool raise, SceUID& pngUid, 
     // (cover_image.cpp): about 115 KB for the square (a PNG's rows and
     // window more), and its small PNG, kept.
     const uint32_t pngCap = pngSize(kCoverSide, kCoverSide, 3);
-    const uint32_t workSize = coverWorkSize(kCoverSide, pic, t.picSize);
+    const uint32_t workSize = coverWorkSize(kCoverSide, pic, t.coverSize);
     const SceUID workUid = ok ? allocBlock("StartScreenPlusDecode", workSize, &work) : -1;
     pngUid = workUid >= 0 ? allocBlock("StartScreenPlusCover", pngCap, &png) : -1;
     uint32_t pngLen = 0;
     const SceInt64 t1 = sceKernelGetProcessTimeWide(), cpu1 = threadCpuTime();
-    if (pngUid >= 0) pngLen = coverToPng(pic, t.picSize, work, workSize, kCoverSide, png, pngCap, &ci);
+    if (pngUid >= 0) pngLen = coverToPng(pic, t.coverSize, work, workSize, kCoverSide, png, pngCap, &ci);
     decodeMs = (int)(sceKernelGetProcessTimeWide() - t1) / 1000;
     decodeCpuMs = (int)(threadCpuTime() - cpu1) / 1000;
     if (workUid >= 0) ssm_sceKernelFreeMemBlock(workUid);
@@ -1399,95 +1186,83 @@ uint32_t smallCover(const Tag& t, const char* path, bool raise, SceUID& pngUid, 
     return pngLen;
 }
 
-// The cover of w as a small PNG, or none (the jacket then).
-CoverMail findCover(const Want& w) {
+// The song in Sony's list that the music service means: its title was asked for, and
+// its album and artist are held against these.
+bool isWanted(const char* album, const char* artist, void* arg) {
+    const Want& w = *(const Want*)arg;
+    return (!w.album[0] || !album[0] || sameText(album, w.album)) && (!w.artist[0] || !artist[0] || sameText(artist, w.artist));
+}
+
+// The cover of w as a small PNG, or none (the jacket then). shown: the key of the one on
+// the panel now, 0 for none; the same again isn't read again.
+CoverMail findCover(const Want& w, uint32_t& shown) {
     CoverMail m = {COVER_NONE, -1, NULL, 0};
-    const uint32_t wanted = albumKey(w), none = noneKey(w);
+    const uint32_t was = shown;
+    shown = 0;
+    searchPriority(true);
+    BackToLowest lowest;
+    // Which song it is, and its picture: Sony's list says, as it does for the Music app.
+    static MusicDbSong song;
+    const SceInt64 t0 = sceKernelGetProcessTimeWide();
+    const int rc = musicDbFind(w.title, isWanted, (void*)&w, &song);
+    const int ms = (int)(sceKernelGetProcessTimeWide() - t0) / 1000;
+    if (g_reqSeq != g_searchFor) return m;  // another song asked for: dropped
+    // One line a song in the log: what its cover came to.
+    if (rc != 1 || !song.coverSize) {
+        if (rc < 0) logLine("song \"%s\": Sony's list of songs can't be read now (0x%08X, %d ms)", w.title, (unsigned)rc, ms);
+        else logLine("song \"%s\": %s (%d ms)", w.title, rc ? "no cover" : "not in Sony's list of songs", ms);
+        return m;
+    }
+    const uint32_t wanted = shortKey(song);
+    if (wanted == was) {
+        logLine("song \"%s\": the same cover (%d ms)", w.title, ms);
+        shown = was;
+        m.kind = COVER_SAME;
+        return m;
+    }
     for (int i = 0; i < kRemembered; i++) {
         const Remembered& r = g_remembered[i];
-        if (!r.key || r.key != (r.data ? wanted : none)) continue;
-        logLine("song \"%s\": cover remembered", w.title);
-        if (!r.data) return m;  // no cover, as before
+        if (!r.data || r.key != wanted) continue;
         uint8_t* copy = NULL;
         const SceUID uid = allocBlock("StartScreenPlusCover", r.size, &copy);
         if (uid < 0) break;  // short of memory: made again below
+        logLine("song \"%s\": cover remembered (%d ms)", w.title, ms);
         sceClibMemcpy(copy, r.data, r.size);
         m.kind = COVER_IMAGE;
         m.uid = uid;
         m.data = copy;
         m.size = r.size;
+        shown = wanted;
         return m;
     }
-    searchPriority(true);
-    BackToLowest lowest;
-    {
-        const SceInt64 t = sceKernelGetProcessTimeWide();
-        if (loadSaved(w, m, pngSize(kCoverSide, kCoverSide, 3))) {
-            logLine(m.kind == COVER_NONE ? "song \"%s\": no cover to show, as found earlier (%d ms)"
-                                         : "song \"%s\": cover saved earlier (%d ms)",
-                    w.title, (int)(sceKernelGetProcessTimeWide() - t) / 1000);
-            remember(m.kind == COVER_NONE ? none : wanted, m.data, m.size);
-            return m;
-        }
-    }
-    const SceInt64 t0 = sceKernelGetProcessTimeWide();
-    g_scanned = 0;
-    const uint32_t key = wantKey(w);
-    bool found = false;
-    for (int i = 0; i < 16 && !found; i++) {
-        if (g_seen[i].key != key) continue;
-        sceClibStrncpy(g_path, g_seen[i].path, sizeof(g_path));
-        int len = 0;
-        while (g_path[len]) len++;
-        int slash = len;
-        while (slash > 0 && g_path[slash - 1] != '/') slash--;
-        const int kind = songFile(g_path + slash, len - slash);
-        found = kind && readSongTag(kind, w) && tagMatches(g_tag, w);
-    }
-    if (!found) {
-        sceClibStrncpy(g_path, "ux0:music", sizeof(g_path));
-        found = scanDir(w, 9, 0);
-        if (found) {
-            g_seen[g_seenNext].key = key;
-            sceClibStrncpy(g_seen[g_seenNext].path, g_path, sizeof(g_seen[0].path));
-            g_seenNext = (g_seenNext + 1) % 16;
-        }
-    }
-    const int ms = (int)(sceKernelGetProcessTimeWide() - t0) / 1000;
-    if (g_reqSeq != g_searchFor) return m;  // another song asked for: dropped
-    // One line a song in the log: what its cover came to.
-    if (!found) {
-        logLine("song \"%s\": not found in ux0:music (%d files, %d ms)", w.title, g_scanned, ms);
-        return m;
-    }
-    if (!g_tag.picSize) {
-        logLine("song \"%s\": no cover", w.title);
-        remember(none, NULL, 0);
-        saveNone(w.title, w.artist, g_path);
+    if (loadSaved(song, m, pngSize(kCoverSide, kCoverSide, 3))) {
+        logLine("song \"%s\": cover saved earlier (%d ms, %d of it Sony's list)", w.title,
+                (int)(sceKernelGetProcessTimeWide() - t0) / 1000, ms);
+        remember(wanted, m.data, m.size);
+        shown = wanted;
         return m;
     }
     SceUID pngUid;
     uint8_t* png;
     CoverInfo ci;
     int decodeMs, decodeCpuMs;
-    const uint32_t pngLen = smallCover(g_tag, g_path, true, pngUid, png, ci, decodeMs, decodeCpuMs);
+    const uint32_t pngLen = smallCover(song, true, pngUid, png, ci, decodeMs, decodeCpuMs);
     if (!pngLen) {
         if (!sceClibStrcmp(g_smallWhy, "too big"))
-            logLine("song \"%s\": cover too big (%u bytes)", w.title, (unsigned)g_tag.picSize);
+            logLine("song \"%s\": cover too big (%u bytes)", w.title, (unsigned)song.coverSize);
         else
             logLine("song \"%s\": cover not read (%s, error %d%s, %d KB free)", w.title, g_smallWhy, ci.error,
                     ci.error == 37 ? ": progressive JPEG" : ci.error == 100 ? ": interlaced PNG" : "",
                     (int)freeUserMemory() >> 10);
-        if (!sceClibStrcmp(g_smallWhy, "picture") || !sceClibStrcmp(g_smallWhy, "too big")) {
-            remember(none, NULL, 0);
-            saveNone(w.title, w.artist, g_path);  // it stays so
-        }
         return m;
     }
     logLine("song \"%s\": cover %d x %d (found in %d ms, made small in %d ms, %d ms of it working)", w.title,
             ci.width, ci.height, ms, decodeMs, decodeCpuMs);
     remember(wanted, png, pngLen);
-    saveCover(w, g_path, png, pngLen);
+    char name[96];
+    savedName(song, name, sizeof(name));
+    saveCoverAs(name, song.path, png, pngLen);
+    shown = wanted;
     m.kind = COVER_IMAGE;
     m.uid = pngUid;
     m.data = png;
@@ -1637,256 +1412,120 @@ bool loadPictures() {
 
 // ── Covers made ahead, as the Music app does ────────────────────────────────
 // When the Music LiveArea opens (when the Music app looks for new songs), the
-// cover thread goes through ux0:music, one file at a time between the songs
-// it is asked for, and makes the cover of every album that has none yet, so
-// a song shows its cover at once even the first time it plays. The files
-// gone through are listed in LIBRARY_PATH (a hash of the path, the size and
-// the time), so the next time only new or changed files are opened. Covers
-// are made until there are kSavedMax; past that, songs make theirs when they
-// play, as before.
+// cover thread goes through Sony's list of them, a few at a time between the
+// songs it is asked for, and makes every cover that isn't there yet,
+// so a song shows its cover at once even the first time it plays. The list
+// numbers its songs as they come, so the last one gone through is all that is
+// kept (LIBRARY_PATH): the next time only newer ones are looked at. Covers are
+// made until there are kSavedMax; past that, songs make theirs when they play.
 #define LIBRARY_PATH DATA_DIR "/library.bin"
-// 'SSM2' since 1.1.3: 1.1.2's lists ('SSML') are gone through once more, so
-// albums without a cover that can be shown are kept as such too.
-const char kLibraryMagic[4] = {'S', 'S', 'M', '2'};
-struct LibEntry {
-    uint32_t path, size, time;
+struct Library {
+    char magic[4];
+    uint32_t unused;
+    int64_t last;
 };
-static_assert(sizeof(LibEntry) == 12, "LibEntry is written as it is");
-const int kLibMax = 4096;  // songs listed (48 KB in memory during a pass)
+const char kLibraryMagic[4] = {'S', 'S', 'M', '4'};
 
-volatile bool g_libraryWanted;  // the Music LiveArea opened: go through ux0:music
-int g_passWaits;  // tries left to start a pass that waits for memory (every 5 s)
+volatile bool g_libraryWanted;  // the Music LiveArea opened: go through the list
 
+const int kPassSongs = 8;  // asked for at once
 struct Pass {
-    bool active;
-    int depth;  // the folder being read: dirs[depth], or -1 when done
-    SceUID dirs[4];
-    int lens[4];  // g_passPath's length at each depth
-    LibEntry* old;  // the last pass's list, sorted by path
-    int oldCount;
-    SceUID oldUid;
-    SceUID listFd;  // this pass's list, written as it goes
-    LibEntry buf[32];
-    int bufCount, listed;
-    int saved;  // covers in COVER_DIR
-    int files, opened, made, none, unread, over;
+    bool active, full;
+    MusicDbSong songs[kPassSongs];
+    int count, at;
+    int64_t last, kept;  // gone through, and the last with none before it to try again
+    int saved;           // covers in COVER_DIR
+    int files, made, unread, over;
     SceInt64 start;
 };
 Pass g_pass;
-char g_passPath[256];
 
-uint32_t pathHash(const char* s) {
-    uint32_t h = 2166136261u;
-    for (; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
-    return h;
-}
-
-void sortEntries(LibEntry* e, int n) {  // shell sort by path hash
-    for (int gap = n / 2; gap > 0; gap /= 2)
-        for (int i = gap; i < n; i++) {
-            const LibEntry x = e[i];
-            int j = i;
-            for (; j >= gap && e[j - gap].path > x.path; j -= gap) e[j] = e[j - gap];
-            e[j] = x;
-        }
-}
-
-// True when the last pass listed this file, unchanged.
-bool listedBefore(const LibEntry& le) {
-    int lo = 0, hi = g_pass.oldCount - 1;
-    while (lo <= hi) {
-        const int mid = (lo + hi) / 2;
-        const LibEntry& o = g_pass.old[mid];
-        if (o.path == le.path) return o.size == le.size && o.time == le.time;
-        if (o.path < le.path) lo = mid + 1;
-        else hi = mid - 1;
-    }
-    return false;
-}
-
-void list(const LibEntry& le) {
-    Pass& p = g_pass;
-    if (p.listFd < 0 || p.listed >= kLibMax) return;
-    p.buf[p.bufCount++] = le;
-    p.listed++;
-    if (p.bufCount == 32) {
-        if (sceIoWrite(p.listFd, p.buf, sizeof(p.buf)) != (int)sizeof(p.buf)) {
-            sceIoClose(p.listFd);
-            p.listFd = -1;
-        }
-        p.bufCount = 0;
-    }
-}
-
-// False when the last pass's list is there but SceShell is short of the
-// memory to hold it (a moment: the LiveArea opening takes some): the pass
-// waits for it, rather than opening every song again.
-bool startPass() {
+void startPass() {
     Pass& p = g_pass;
     sceClibMemset(&p, 0, sizeof(p));
-    p.oldUid = p.listFd = -1;
     p.start = sceKernelGetProcessTimeWide();
     sceIoMkdir(DATA_DIR, 0777);
     sceIoMkdir(COVER_DIR, 0777);
-    sceClibStrncpy(g_passPath, "ux0:music", sizeof(g_passPath));
-    p.dirs[0] = sceIoDopen(g_passPath);
-    if (p.dirs[0] < 0) return true;  // no music
-    p.lens[0] = 9;
-    // The last pass's list.
     const SceUID fd = sceIoOpen(LIBRARY_PATH, SCE_O_RDONLY, 0);
     if (fd >= 0) {
-        char magic[4];
-        uint32_t count = 0;
-        if (sceIoRead(fd, magic, 4) == 4 && !sceClibMemcmp(magic, kLibraryMagic, 4) && sceIoRead(fd, &count, 4) == 4 &&
-            count > 0 && count <= (uint32_t)kLibMax) {
-            p.oldUid = allocBlock("StartScreenPlusLibrary", count * sizeof(LibEntry), (uint8_t**)&p.old);
-            if (p.oldUid < 0) {
-                sceIoClose(fd);
-                sceIoDclose(p.dirs[0]);
-                return false;
-            }
-            if (sceIoRead(fd, p.old, count * sizeof(LibEntry)) == (int)(count * sizeof(LibEntry))) {
-                p.oldCount = (int)count;
-                sortEntries(p.old, p.oldCount);
-            }
-        }
+        Library l;
+        if (sceIoRead(fd, &l, sizeof(l)) == (int)sizeof(l) && !sceClibMemcmp(l.magic, kLibraryMagic, 4)) p.last = l.last;
         sceIoClose(fd);
     }
-    // This pass's list: its count is written at the end.
-    p.listFd = sceIoOpen(LIBRARY_PATH ".new", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
-    if (p.listFd >= 0) {
-        const uint32_t zero = 0;
-        if (sceIoWrite(p.listFd, kLibraryMagic, 4) != 4 || sceIoWrite(p.listFd, &zero, 4) != 4) {
-            sceIoClose(p.listFd);
-            p.listFd = -1;
-        }
-    }
-    p.saved = pruneSaved();
-    p.active = true;
-    return true;
+    // A list made anew (the database rebuilt) can number them from lower down: all again.
+    int64_t newest = 0;
+    searchPriority(true);
+    const int rc = musicDbNewest(&newest);
+    searchPriority(false);
+    if (rc == 1 && newest < p.last) p.last = 0;
+    p.kept = p.last;
+    p.active = rc == 1 && newest > p.last;
+    if (p.active) p.saved = pruneSaved();
 }
 
 void endPass() {
     Pass& p = g_pass;
-    while (p.depth >= 0 && p.active) sceIoDclose(p.dirs[p.depth--]);
-    if (p.oldUid >= 0) ssm_sceKernelFreeMemBlock(p.oldUid);
-    p.oldUid = -1;
-    bool listed = false;
-    if (p.listFd >= 0) {
-        const uint32_t count = (uint32_t)p.listed;
-        listed = (!p.bufCount || sceIoWrite(p.listFd, p.buf, p.bufCount * sizeof(LibEntry)) ==
-                                     (int)(p.bufCount * sizeof(LibEntry))) &&
-                 sceIoLseek(p.listFd, 4, SCE_SEEK_SET) == 4 && sceIoWrite(p.listFd, &count, 4) == 4;
-        sceIoClose(p.listFd);
-        p.listFd = -1;
-    }
-    if (listed) {
-        sceIoRemove(LIBRARY_PATH);
-        if (sceIoRename(LIBRARY_PATH ".new", LIBRARY_PATH) < 0) sceIoRemove(LIBRARY_PATH ".new");
-    } else {
-        sceIoRemove(LIBRARY_PATH ".new");
-    }
     p.active = false;
-    // One line, when there were new songs.
-    if (p.opened)
-        logLine("library: %d songs, %d new; %d covers made, %d songs without one, %d not read, %d over %d covers "
-                "(%d s)",
-                p.files, p.opened, p.made, p.none, p.unread, p.over, kSavedMax,
-                (int)((sceKernelGetProcessTimeWide() - p.start) / 1000000));
+    Library l;
+    sceClibMemset(&l, 0, sizeof(l));
+    sceClibMemcpy(l.magic, kLibraryMagic, 4);
+    l.last = p.full ? p.kept : p.last;
+    const SceUID fd = sceIoOpen(LIBRARY_PATH ".new", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd >= 0) {
+        const bool ok = sceIoWrite(fd, &l, sizeof(l)) == (int)sizeof(l);
+        sceIoClose(fd);
+        if (ok) sceIoRemove(LIBRARY_PATH);
+        if (!ok || sceIoRename(LIBRARY_PATH ".new", LIBRARY_PATH) < 0) sceIoRemove(LIBRARY_PATH ".new");
+    }
+    if (p.files)
+        logLine("library: %d new songs with a cover; %d made, %d not read, %d over %d covers (%d ms)", p.files, p.made, p.unread, p.over,
+                kSavedMax, (int)((sceKernelGetProcessTimeWide() - p.start) / 1000));
 }
 
-// A song file at g_passPath: its album's cover made if it has none.
-void passFile(int kind, const SceIoStat& st) {
+// One song of the list: its cover made if there is none yet.
+void passSong(const MusicDbSong& song) {
     Pass& p = g_pass;
     p.files++;
-    const uint64_t t = when(st.st_mtime);
-    const LibEntry le = {pathHash(g_passPath), (uint32_t)st.st_size, (uint32_t)(t ^ (t >> 32))};
-    if (listedBefore(le)) {
-        list(le);
-        return;
-    }
-    p.opened++;
-    Tag& tag = g_tag;
-    const bool read = kind == FILE_MP3 ? readTag(g_passPath, tag, NULL) : readMp4Tag(g_passPath, tag);
-    if (!read || !tag.title[0]) {  // no tags: nothing to find it by
-        list(le);
-        return;
-    }
     char name[96];
-    savedNameOf(tag.title, tag.album, tag.artist, name, sizeof(name));
-    if (savedFresh(name)) {  // another song of the album made it
-        if (!tag.picSize) p.none++;
-        list(le);
-        return;
-    }
-    if (!tag.picSize) {
-        p.none++;  // (kept only for a song that is played: there can be thousands)
-        list(le);
-        return;
-    }
+    savedName(song, name, sizeof(name));
+    if (savedFresh(name)) return;  // another song of the album made it
     if (p.saved >= kSavedMax) {
         p.over++;
-        list(le);
         return;
     }
     SceUID pngUid;
     uint8_t* png;
     CoverInfo ci;
     int decodeMs, decodeCpuMs;
-    const uint32_t pngLen = smallCover(tag, g_passPath, false, pngUid, png, ci, decodeMs, decodeCpuMs);
+    const uint32_t pngLen = smallCover(song, false, pngUid, png, ci, decodeMs, decodeCpuMs);
     if (!pngLen) {
         p.unread++;
-        // Short of memory now: tried again next time. A picture that can't
-        // be read stays unread, kept so.
-        if (sceClibStrcmp(g_smallWhy, "memory")) list(le);
+        if (!sceClibStrcmp(g_smallWhy, "memory")) p.full = true;  // from this one on again next time
         return;
     }
-    saveCoverAs(name, g_passPath, png, pngLen);
+    saveCoverAs(name, song.path, png, pngLen);
     ssm_sceKernelFreeMemBlock(pngUid);
     p.made++;
     p.saved++;
-    list(le);
 }
 
-// One step: the next entry of the folder being read (folders three deep, as
-// scanDir). False once the pass is done.
+// One step: the next song, or the next few asked for. False once the pass is done.
 bool passStep() {
     Pass& p = g_pass;
-    while (p.depth >= 0) {
-        SceIoDirent e;
-        if (sceIoDread(p.dirs[p.depth], &e) <= 0) {
-            sceIoDclose(p.dirs[p.depth]);
-            p.depth--;
-            if (p.depth >= 0) g_passPath[p.lens[p.depth]] = 0;
-            continue;
-        }
-        int len = 0;
-        while (e.d_name[len]) len++;
-        const int n = p.lens[p.depth];
-        if (!len || e.d_name[0] == '.' || n + 1 + len >= (int)sizeof(g_passPath)) continue;
-        g_passPath[n] = '/';
-        sceClibMemcpy(g_passPath + n + 1, e.d_name, len + 1);
-        if (SCE_S_ISDIR(e.d_stat.st_mode)) {
-            if (p.depth < 3) {
-                const SceUID d = sceIoDopen(g_passPath);
-                if (d >= 0) {
-                    p.depth++;
-                    p.dirs[p.depth] = d;
-                    p.lens[p.depth] = n + 1 + len;
-                    return true;
-                }
-            }
-            g_passPath[n] = 0;
-            continue;
-        }
-        if (const int kind = songFile(e.d_name, len)) {
-            passFile(kind, e.d_stat);
-            g_passPath[n] = 0;
-            return true;
-        }
-        g_passPath[n] = 0;
+    if (p.at == p.count) {
+        // (Not at the lowest priority: Sony can't write its list while it is being read.)
+        searchPriority(true);
+        const int n = musicDbAfter(p.last, p.songs, kPassSongs);
+        searchPriority(false);
+        p.at = 0;
+        p.count = n > 0 ? n : 0;
+        return n > 0;
     }
-    return false;
+    const MusicDbSong& song = p.songs[p.at++];
+    passSong(song);
+    p.last = song.id;
+    if (!p.full) p.kept = song.id;
+    return true;
 }
 
 int coverThread(SceSize, void*) {
@@ -1894,27 +1533,21 @@ int coverThread(SceSize, void*) {
     int picturesLeft = loadPictures() ? 0 : 12;  // short of memory now: again as this thread wakes
     waitForMigration();  // the covers' folder may be moving to its new name
 
-    Want w, last;
-    sceClibMemset(&last, 0, sizeof(last));
+    static Want w;
+    uint32_t shown = 0;  // the cover on the panel
     int done = 0;
     for (;;) {
         // Asleep unless a pass is going: then a look, and on.
-        // A pass waiting for memory: a look every 5 seconds.
         if (g_pass.active) sceKernelPollSema(g_wakeCover, 1);
-        else if (g_passWaits) {
-            SceUInt wait = 5 * 1000 * 1000;
-            sceKernelWaitSema(g_wakeCover, 1, &wait);
-        } else sceKernelWaitSema(g_wakeCover, 1, NULL);
+        else sceKernelWaitSema(g_wakeCover, 1, NULL);
         if (g_forgetCovers) {
             g_forgetCovers = false;
             forgetCovers();
         }
         if (picturesLeft && !g_pass.active) picturesLeft = loadPictures() ? 0 : picturesLeft - 1;
-        if ((g_libraryWanted || g_passWaits) && !g_pass.active) {
-            if (g_libraryWanted) g_passWaits = 12;  // a minute
+        if (g_libraryWanted && !g_pass.active) {
             g_libraryWanted = false;
-            if (startPass()) g_passWaits = 0;
-            else if (!--g_passWaits) logLine("library: SceShell short of memory, not gone through");
+            startPass();
         }
         // A song asked for (its answer free to send) comes first; else a step
         // of the pass.
@@ -1929,10 +1562,9 @@ int coverThread(SceSize, void*) {
         __sync_synchronize();
         if (g_reqSeq != seq) continue;
         done = seq;
-        CoverMail m = {COVER_SAME, -1, NULL, 0};
-        const bool newAlbum = !w.album[0] || !sameText(w.album, last.album) || !sameText(w.artist, last.artist);
         g_searchFor = seq;
-        if (newAlbum) m = findCover(w);
+        uint32_t next = shown;
+        CoverMail m = findCover(w, next);
         // A song skipped while its cover was being looked for: the cover is
         // dropped, so it never shows, and the newer song's is looked for next
         // (its request has already woken this thread).
@@ -1940,9 +1572,7 @@ int coverThread(SceSize, void*) {
             if (m.uid >= 0) ssm_sceKernelFreeMemBlock(m.uid);
             continue;
         }
-        // The next song of the album has the same cover: only when there was one.
-        if (newAlbum && m.kind == COVER_IMAGE) last = w;
-        else if (newAlbum) sceClibMemset(&last, 0, sizeof(last));
+        shown = next;
         m.seq = seq;
         g_mail = m;
         __sync_synchronize();
@@ -2009,13 +1639,29 @@ const uint32_t kPrevIcon = 0xD639AB27, kPlayIcon = 0xE057A7D0, kPauseIcon = 0xB2
                kNextIcon = 0x6FA104CC;
 const uint32_t kRowTemplate = 0x8B23313D, kClockGroup = 0xCDB7FA69;
 const uint32_t kUnknown = 0xB8A55B5E;  // impose_plugin's "Unknown"
+const uint32_t kAddedTo = 0xDC0CC888, kMusic = 0x0B40173F;  // indicator_plugin's "The content has been added to [%1]." and "Music"
+// impose_plugin's "There is not enough free space on the memory card." and "You cannot save any more content items in [%1]."
+const uint32_t kCardFull = 0xE2A2DDCC, kListFull = 0xE5EA6CFC;
 
-const wchar_t* sonyString(uint32_t id) {
-    if (!g_impose || !g_pafOpt[OPT_GET_STRING].fn) return NULL;
+const wchar_t* sonyString(paf::Plugin* plugin, uint32_t id) {
+    if (!plugin || !g_pafOpt[OPT_GET_STRING].fn) return NULL;
     HashID h;
     sceClibMemset(&h, 0, sizeof(h));
     h.hash = id;
-    return ((GetStringFn)g_pafOpt[OPT_GET_STRING].fn)(g_impose, *(const paf::IDParam*)&h);
+    return ((GetStringFn)g_pafOpt[OPT_GET_STRING].fn)(plugin, *(const paf::IDParam*)&h);
+}
+
+// A notification for a song (song_notice.cpp) is on its way: its words, Sony's in the
+// language the Vita has now.
+void noticeTick() {
+    const int kind = songNoticeAsked();
+    if (kind < 0 || !findPaf()) return;
+    findOpt();
+    const PluginFindFn find = (PluginFindFn)g_paf[PAF_FIND].fn;
+    paf::Plugin* const indicator = find("indicator_plugin");
+    songNoticeWords(kind == NOTICE_ADDED ? sonyString(indicator, kAddedTo)
+                                         : sonyString(find("impose_plugin"), kind == NOTICE_CARD_FULL ? kCardFull : kListFull),
+                    sonyString(indicator, kMusic));
 }
 
 // This start screen's parts (valid while g_screenAlive).
@@ -2252,6 +1898,7 @@ SceInt64 g_volSetAt;  // when the bar last set it: what the player says is behin
 volatile bool g_pollSoon;  // a press: the music thread looks again at once
 int g_volWanted = -1;  // a step for the music thread to send, the newest only; -1: none (atomics only)
 bool g_dragging, g_touching;
+float g_dragOff;  // from the finger to the knob's middle, as it landed
 // A tap on a button the plugin saw itself: for when something of the start
 // screen's lies over the panel (a notification that came in standby takes
 // the buttons' touches; the bar's are read here already). Fired a moment
@@ -2263,7 +1910,8 @@ int g_tapWait;             // ticks until the tap fires itself
 // firing itself (when the UI is busy, after a skip, the button's own can
 // come after it: two presses would pause and play again, or skip twice).
 int g_tapSeq, g_tapPressedSeq = -1;  // taps landed; the last one a press was made for
-SceUInt64 g_tapPressedAt;
+uint32_t g_tapFired;                 // what a tap that fired itself pressed, its button's own still to come; 0: none
+SceUInt64 g_tapFiredAt;
 const float kButtonX[3] = {79 / kPanelScale, 170 / kPanelScale, 261 / kPanelScale};  // panel units (see addPanel's layout)
 const float kButtonY = 262;
 // Shuffle and repeat take a finger from the panel's content edge to where previous's
@@ -2299,8 +1947,21 @@ void showVolume(int vol) {
     PeekBar::set(g_bar, (float)vol / kVolumeSteps);
 }
 
+FingerWatch g_finger;
+
+// A tap whose button's own press didn't come: made here.
+void fireTap() {
+    if (g_tapButton < 0 || g_tapPressedSeq == g_tapSeq) return;
+    g_tapFired = kTapCommands[g_tapButton];
+    pressForTap(g_tapFired);
+    // Timed from when the press is made: in a slow moment the button's own
+    // press for this tap can come well after the tap.
+    g_tapFiredAt = sceKernelGetProcessTimeWide();
+    g_tapButton = -1;
+}
+
 // Every UI tick while the panel is up: a finger that lands on the bar's
-// row drags it; a tap on a button is noted.
+// knob drags it; a tap on a button is noted.
 void driveBar() {
     if (!g_screenAlive || !g_panelShown || !g_bar) {
         g_dragging = false;
@@ -2312,23 +1973,25 @@ void driveBar() {
         const float step = (float)g_volShown / kVolumeSteps;
         drawKnob(--g_settle ? step + (g_knob - step) * 0.5f : step);
     }
-    if (g_tapWait && !--g_tapWait && g_tapPressedSeq != g_tapSeq && g_tapButton >= 0) {
-        pressForTap(kTapCommands[g_tapButton]);
-        g_tapButton = -1;
-    }
+    if (g_tapWait && !--g_tapWait) fireTap();
     SceTouchData t;
     sceClibMemset(&t, 0, sizeof(t));
-    if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &t, 1) < 0 || t.reportNum == 0) {
+    const int fingers = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &t, 1) >= 0 ? (int)t.reportNum : 0;
+    const Finger f = g_finger.look(t.report, fingers, g_dragging || g_tapButton >= 0);
+    if (!f.down) {
         if (g_touching && g_tapButton >= 0 && !g_tapWait) g_tapWait = 9;  // lifted: 0.15 s for the button's own
         if (g_dragging) g_settle = 6;  // about 0.1 s
         g_dragging = g_touching = false;
         return;
     }
-    // Like the quick menu's bar: only a finger that lands on it drags it, so
-    // a finger passing over it (pulling the peel) changes nothing.
-    const bool landed = !g_touching;
+    const bool landed = f.landed;
+    const int x = f.x, y = f.y;
+    if (landed) {
+        fireTap();  // the tap before, its button's own still to come: not lost to this one
+        if (g_dragging) g_settle = 6;
+        g_dragging = false;
+    }
     g_touching = true;
-    const int x = t.report[0].x / 2, y = t.report[0].y / 2;  // the panel is 1920 x 1088
     if (landed) {
         g_tapButton = -1;
         g_tapWait = 0;
@@ -2355,14 +2018,17 @@ void driveBar() {
         return;
     }
     if (!g_dragging) {
-        if (g_tapButton >= 3) return;  // the ends of the bar's row are over shuffle's and repeat's
-        if (!landed || x < barLeft() - 30 || x > barLeft() + barWidth() + 30 || y < barY() - 30 || y > barY() + 30)
-            return;
+        if (g_tapButton >= 0) return;  // the bar's ends are over shuffle's and repeat's
+        // On the knob alone, as the quick menu's: its bar has touch_mode 1, and PAF lets only
+        // a mode 0 bar's knob come to a finger beside it (0x1278DA in libpaf).
+        const float knob = barLeft() + (float)g_volShown / kVolumeSteps * barWidth(), half = 32 * kPanelScale;
+        if (!landed || g_volShown < 0 || x < knob - half || x > knob + half || y < barY() - half || y > barY() + half) return;
+        g_dragOff = knob - x;
         g_dragging = true;
     }
-    float f = (x - barLeft()) / barWidth();
-    f = f < 0 ? 0 : f > 1 ? 1 : f;
-    const int vol = (int)(f * kVolumeSteps + 0.5f);
+    float at = (x + g_dragOff - barLeft()) / barWidth();
+    at = at < 0 ? 0 : at > 1 ? 1 : at;
+    const int vol = (int)(at * kVolumeSteps + 0.5f);
     if (vol != g_volShown) {
         __atomic_store_n(&g_volWanted, vol, __ATOMIC_RELEASE);
         g_pollSoon = true;
@@ -2371,7 +2037,7 @@ void driveBar() {
         g_volSetAt = sceKernelGetProcessTimeWide();
     }
     g_settle = 0;
-    drawKnob(f);
+    drawKnob(at);
 }
 
 // The buttons.
@@ -2386,9 +2052,17 @@ volatile int g_cmdsIn, g_cmdsOut;  // put in by the UI thread, taken out by the 
 void sendCommands() {
     while (g_cmdsOut != __atomic_load_n(&g_cmdsIn, __ATOMIC_ACQUIRE)) {
         const uint32_t cmd = g_cmds[g_cmdsOut & 7];
-        if (cmd == CMD_PREVIOUS) previousSong();
+        if (cmd == CMD_PREVIOUS || cmd == CMD_NEXT) stepSong(cmd);
         else if (cmd >= CMD_SHUFFLE) askMode((int)(cmd - CMD_SHUFFLE));
-        else musicCommand(cmd);
+        else {
+            if (cmd == CMD_PLAY) {
+                uint32_t st[0x70 / 4];
+                sceClibMemset(st, 0, sizeof(st));
+                const InData who = {&kPlayer, sizeof(kPlayer)};
+                if (svcCall(0x30007, &who, 1, st, sizeof(st)) >= 0) takeSaid(st[0x08 / 4]);
+            }
+            musicCommand(cmd);
+        }
         __atomic_store_n(&g_cmdsOut, g_cmdsOut + 1, __ATOMIC_RELEASE);
     }
     // Emptied once it is set, unless the finger has gone on to another meanwhile.
@@ -2415,10 +2089,23 @@ bool queueCommand(uint32_t cmd) {
 SceUInt64 g_heldUntil;
 bool g_heldPlaying;
 
+// A press changes the two symbols as the quick menu does (0x1575A2 on 3.65): the old one
+// shrinks away in 160 ms, the new one grows in 200, on its curves. On a new start screen or
+// a panel that has just come they are simply there.
+bool g_iconsShown;  // this start screen's have been set, with the panel up
 void showPlaying(bool playing) {
-    g_playState = playing ? 1 : 0;
-    if (g_playIcon) setSize(g_playIcon, playing ? 0 : 64, playing ? 0 : 64);
-    if (g_pauseIcon) setSize(g_pauseIcon, playing ? 64 : 0, playing ? 64 : 0);
+    const int to = playing ? 1 : 0;
+    if (g_iconsShown && g_playState == to) return;
+    g_playState = to;
+    paf::ui::Widget* const icons[2] = {g_playIcon, g_pauseIcon};
+    for (int i = 0; i < 2; i++) {
+        if (!icons[i]) continue;
+        const bool on = i == to;
+        const float v[4] __attribute__((aligned(16))) = {on ? 64.0f : 0.0f, on ? 64.0f : 0.0f, 0, 0};
+        void* const timer = !g_iconsShown ? NULL : on ? pafTimer(200, 0x20) : pafTimer(160, 0x15);
+        ((SetV4Fn)g_paf[PAF_SET_SIZE].fn)(icons[i], v, timer, 0x10004 /* ANIM_SIZE */, 0, 0.0f, NULL, NULL);
+    }
+    g_iconsShown = true;
 }
 
 // Play or pause shown at once that the music service never took up: what it
@@ -2426,10 +2113,12 @@ void showPlaying(bool playing) {
 void releaseHold() {
     if (!g_heldUntil || sceKernelGetProcessTimeWide() <= g_heldUntil) return;
     g_heldUntil = 0;
-    if (g_screenAlive && g_panelShown) showPlaying(g_now[g_nowIdx].state == 1);
+    if (g_screenAlive && g_panelShown) showPlaying(g_now[g_nowIdx].state == 1 && !g_now[g_nowIdx].taken);
 }
 
 void press(uint32_t cmd) {
+    // Something else has the music: not sent, as in the Music LiveArea (0x1B1202).
+    if (g_now[g_nowIdx].taken && cmd < CMD_SHUFFLE) return commonSoon(kCantSound);
     if (cmd >= CMD_SHUFFLE) {
         const int mode = (int)(cmd - CMD_SHUFFLE);
         ModeAsk& a = g_asks[mode];
@@ -2438,6 +2127,7 @@ void press(uint32_t cmd) {
         return;
     }
     if (cmd == CMD_PLAY && g_playState == 1) cmd = CMD_PAUSE;  // one button: pause while playing
+    if (cmd != CMD_PAUSE) g_pressedAt = sceKernelGetProcessTimeWide();
     if (cmd == CMD_PLAY || cmd == CMD_PAUSE) {
         g_heldPlaying = cmd == CMD_PLAY;
         g_heldUntil = sceKernelGetProcessTimeWide() + 1500000;
@@ -2450,17 +2140,17 @@ void pressForTap(uint32_t cmd) {
     g_tapPressedSeq = g_tapSeq;
     clickSoon(buttonOf(cmd));
     press(cmd);
-    // Timed from when the press is made: in a slow moment the button's own
-    // press for this tap can come well after the tap.
-    g_tapPressedAt = sceKernelGetProcessTimeWide();
 }
 
 void onPress(int32_t, paf::ui::Handler*, paf::ui::Event*, void* data) {
     if (!g_panelShown) return;
-    // This tap's press made already (the button's own came late): let go. A
-    // press more than 1.5 s on is a tap whose landing the plugin missed.
-    if (g_tapPressedSeq == g_tapSeq && sceKernelGetProcessTimeWide() - g_tapPressedAt < 1500000) return;
-    pressForTap((uint32_t)(uintptr_t)data);
+    // This tap's press made already (the button's own came late): let go, once. Every
+    // other press is one, with another finger resting on the screen too. (A press more
+    // than 1.5 s on is another tap's.)
+    const uint32_t cmd = (uint32_t)(uintptr_t)data, fired = g_tapFired;
+    g_tapFired = 0;
+    if (fired == cmd && sceKernelGetProcessTimeWide() - g_tapFiredAt < 1500000) return;
+    pressForTap(cmd);
 }
 
 // Previous or next held: back or on through the song until let go, as the
@@ -2484,6 +2174,13 @@ void onHold(int32_t type, paf::ui::Handler* button, paf::ui::Event*, void* data)
         g_tapWait = 0;
         if (!g_panelShown || sonyScreenOver(g_bar)) return;
     }
+    static bool told;  // of this hold: the sound a tap has then, once
+    if (!held) told = false;
+    if (held && g_now[g_nowIdx].taken && !g_scanning) {
+        if (!told) commonSoon(kCantSound);
+        told = true;
+        return;
+    }
     g_scanOver = !held;
     // Let go after a hold: no effect left on the button, as the quick menu ends it (0x41B66A).
     if (!held && g_scanning && button && g_pafOpt[OPT_LOOP_EFFECT].fn)
@@ -2493,7 +2190,7 @@ void onHold(int32_t type, paf::ui::Handler* button, paf::ui::Event*, void* data)
 }
 
 // ── The song's time ─────────────────────────────────────────────────────────
-// As the Music app shows it: played / length, on a line under the title and
+// As the Music app shows it: played /length, on a line under the title and
 // artist. In the panel's colour (white, or a theme's notification text
 // colour), not the Music app's green: the played time bright, the length
 // dimmer, as the artist line is. The line is the artist line of a second Music row of the quick
@@ -2506,9 +2203,15 @@ void showTime(const Now& n) {
     if (!g_timeLine) return;
     char text[32] = "";
     int played = 0;
-    if (n.length > 0) {
-        played = sceClibSnprintf(text, sizeof(text), "%02d:%02d", n.played / 60, n.played % 60);
-        sceClibSnprintf(text + played, sizeof(text) - played, " / %02d:%02d", n.length / 60, n.length % 60);
+    {
+        // The Music app's own text (0x8919C and 0x89B2A in NPXS10009 on 3.65): the hours only
+        // from an hour on, never past the song's end, and the length after its "/".
+        const auto time = [&text](int at, int s) {
+            if (s >= 3600) at += sceClibSnprintf(text + at, sizeof(text) - at, "%02d:", s / 3600);
+            return at + sceClibSnprintf(text + at, sizeof(text) - at, "%02d:%02d", s / 60 % 60, s % 60);
+        };
+        played = time(0, n.played < n.length ? n.played : n.length);
+        time(played + sceClibSnprintf(text + played, sizeof(text) - played, " /"), n.length);
     }
     setLine(g_timeLine, 2, text);
     if (g_pafOpt[OPT_TEXT_STYLE].fn && played) {
@@ -2560,7 +2263,7 @@ void applyInk() {
     if (themed) sceClibMemcpy(g_ink, font, sizeof(g_ink));
     else g_ink[0] = g_ink[1] = g_ink[2] = g_ink[3] = 1;
     for (int i = 0; i < 3; i++)
-        if (g_buttons[i]) setInk(g_buttons[i]);
+        if (g_buttons[i]) inkButton(g_buttons[i]);
     for (int i = 0; i < 4; i++)
         if (g_icons[i]) setInk(g_icons[i]);
     for (int i = 0; i < kModes; i++) inkMode(i);
@@ -2620,6 +2323,7 @@ void setPanelShown(bool on) {
             if (g_groups[i]) touchesOff(g_groups[i], 0);
     }
     g_panelShown = on;
+    if (!on) g_iconsShown = false;
 }
 
 // As the screen peels Sony fades its notifications in the first half and the
@@ -2638,24 +2342,34 @@ void fadePanel() {
     for (int i = 0; i < 3; i++) fade(g_glass[i]);
 }
 
-// The title or the artist, only when it has changed, as the quick menu does
-// (0x157F94 on 3.65): PAF starts a line's slide again, from its 2 seconds at
+// The title, and artist / album under it, only when they have changed, as the quick menu
+// does (0x157F94 on 3.65): PAF starts a line's slide again, from its 2 seconds at
 // rest, each time its string is set, even to the same one (libpaf 0x130990). Set
 // every second with the song's time, a long title never moved while it played.
-char g_words[2][256];  // on the lines now
-bool g_wordsSet[2];    // for this start screen's lines
+char g_words[3][kSongText];  // title, artist and album on the lines now
+bool g_wordsSet;       // for this start screen's lines
 
-void showWords(paf::ui::Widget* w, int slot, const char* s) {
-    if (!w || (g_wordsSet[slot] && !sceClibStrcmp(g_words[slot], s))) return;
-    copyStr(g_words[slot], s, sizeof(g_words[slot]));
-    g_wordsSet[slot] = true;
-    if (s[0]) setLine(w, slot, s);
-    else setLineW(w, slot, sonyString(kUnknown));
+void showWords(const Now& n) {
+    const char* const now[3] = {n.title, n.artist, n.album};
+    bool same[3];
+    for (int i = 0; i < 3; i++) {
+        same[i] = g_wordsSet && !sceClibStrcmp(g_words[i], now[i]);
+        copyStr(g_words[i], now[i], sizeof(g_words[i]));
+    }
+    g_wordsSet = true;
+    // What a song doesn't say is Sony's "Unknown", each on its own.
+    const auto add = [](int slot, int at, const char* s) {
+        return s[0] ? addUtf8(g_lineBuf[slot], at, s) : addWide(g_lineBuf[slot], at, sonyString(g_impose, kUnknown));
+    };
+    if (g_titleLine && !same[0]) showLine(g_titleLine, g_lineBuf[0], add(0, 0, n.title));
+    if (g_artistLine && (!same[1] || !same[2])) {
+        const int at = addWide(g_lineBuf[1], add(1, 0, n.artist), L" / ");
+        showLine(g_artistLine, g_lineBuf[1], add(1, at, n.album));
+    }
 }
 
-// The music state onto the panel (UI thread); a song without a title or
-// artist shows Sony's "Unknown", in the system language. A new song's title
-// goes on at once, as the quick menu's does; its cover follows when ready.
+// The music state onto the panel (UI thread); a new song's
+// title goes on at once, as the quick menu's does; its cover follows when ready.
 void applyMusic() {
     if (!g_screenAlive || !g_groups[0] || g_shownSeq == g_nowSeq) return;
     if (!settingsMusic()) return;  // off in Settings: hidden, as each start screen begins
@@ -2666,10 +2380,9 @@ void applyMusic() {
         setPanelShown(n.shown);
     }
     if (!n.shown) return;
-    showWords(g_titleLine, 0, n.title);
-    showWords(g_artistLine, 1, n.artist);
+    showWords(n);
     showTime(n);
-    bool playing = n.state == 1;
+    bool playing = n.state == 1 && !n.taken;  // (the Music LiveArea's shows play then)
     if (g_heldUntil) {
         if (playing == g_heldPlaying || sceKernelGetProcessTimeWide() > g_heldUntil) g_heldUntil = 0;
         else playing = g_heldPlaying;
@@ -2696,7 +2409,6 @@ const uint32_t kPlateTemplate = 0x1FF37238;  // a quick menu row (hidden) and it
 const uint32_t kFillTex = 0x3982F37E;
 const uint32_t kFrameTex = 0xE1E2F764;  // power_manage_plugin's: its edge starts at its outside
 const float kFrameEdge = 2;              // the frame's solid edge, which the dark sits inside
-const float kFrameAlpha = 0.24f;         // as Sony draws it round the notifications
 // The glass is the panel's slot (386 x 212), the widget dead centre in its
 // content (kSpareX, kSpareY): the glass's edge 22 pixels from the widget's ink
 // across and 9 down, on both sides (tools/check_centring.py measures it on
@@ -2932,7 +2644,7 @@ void addModes() {
         ((paf::ui::ButtonBase*)b)->ChangeButtonState(paf::ui::ButtonBase::ST_BTN_NORMAL);
         ((AddListenerFn)g_paf[PAF_ADD_LISTENER].fn)(b, 0x10000008 /* CB_BTN_DECIDE */, g_modeListeners[i], true);
         ownSound(b);
-        setInk(b);
+        inkButton(b);
         g_modeButtons[i] = b;
         g_modeIcons[i] = icon;
         g_modeShown[i] = -1;
@@ -3045,7 +2757,7 @@ bool addPanel(paf::ui::Widget* page) {
 
     g_titleLine = part(kTitle);
     g_artistLine = part(kArtist);
-    g_wordsSet[0] = g_wordsSet[1] = false;
+    g_wordsSet = false;
     // To the panel's right edge; in the quick menu's own colours (title 85%,
     // artist 80% white, impose_plugin's styles).
     if (g_titleLine) setSize(g_titleLine, 334, 40);
@@ -3256,7 +2968,10 @@ void tick(void*) {
     // Back from the screen being off (or the Vita asleep): the music thread
     // looks at once, and quickly for a moment, so the panel shows what the
     // player has now, not what it had before.
-    if (g_tickRan && t - g_lastTick > 500000) {
+    static bool wasOff;
+    const bool off = lockScreenOff(), backOn = wasOff && !off;
+    wasOff = off;
+    if (backOn || (g_tickRan && t - g_lastTick > 500000)) {
         g_fastPolls = 12;
         g_pollSoon = true;
         wake(g_wakeMusic);
@@ -3290,6 +3005,7 @@ void tick(void*) {
     applyMusic();
     if (g_screenAlive && g_panelShown) showModes();
     fadePanel();
+    if (__atomic_exchange_n(&g_cant, 0, __ATOMIC_ACQ_REL) && g_panelShown) commonSoon(kCantSound);
     releaseHold();
     endScan();
     takeCover();
@@ -3297,6 +3013,7 @@ void tick(void*) {
     notifyTick(g_screenAlive, g_panelShown);
     homePictureTick();
     wallpaperTick();
+    noticeTick();
     if (!g_screenAlive || t < g_nextSlow) return;
     g_nextSlow = t + 100000;
     // The knob follows the music's volume, set in the quick menu too.
@@ -3395,6 +3112,7 @@ int mainThread(SceSize, void*) {
     if (!findPaf()) return 0;
     watchLiveAreas();
     wallpaperWatchPasscode();
+    homePictureWatchThemes();
     startTick();
     const char* const mods[2] = {"SceShellSvc", "SceShellUtil"};
     for (int i = 0; i < 2 && !g_svc; i++) {
@@ -3411,17 +3129,17 @@ int mainThread(SceSize, void*) {
     g_wakeCover = sceKernelCreateSema("StartScreenPlusCoverWake", 0, 0, 1, NULL);
     // The covers at the lowest priority: their reading never takes time from
     // anything on screen.
-    SceUID cover = sceKernelCreateThread("StartScreenPlusCover", coverThread, 191, 0x4000, 0, 0, NULL);
+    SceUID cover = sceKernelCreateThread("StartScreenPlusCover", coverThread, 191, 0x10000, 0, 0, NULL);
     if (cover < 0) {  // a priority SceShell won't take: its default
         logLine("cover thread at 191: 0x%08X", (unsigned)cover);
-        cover = sceKernelCreateThread("StartScreenPlusCover", coverThread, 0x10000100, 0x4000, 0, 0, NULL);
+        cover = sceKernelCreateThread("StartScreenPlusCover", coverThread, 0x10000100, 0x10000, 0, 0, NULL);
         g_coverPriority = 0x10000100;
     }
     if (cover >= 0) sceKernelStartThread(cover, 0, NULL);
     startUpdateCheck();  // waits two minutes on its own thread, then ends
     startMusicImport();  // songs downloaded in YouTube Music homebrew, into the Music app
-    // Every 250 ms while the start screen is drawn (its UI loop ran in the
-    // last half second; with the screen off it may not), at once after a
+    // Every 250 ms while the start screen is seen (the screen on, and its UI loop ran in
+    // the last half second: while music plays it goes on with the screen off), at once after a
     // press or a new start screen, and every 2 s otherwise (to have the next
     // song's cover ready). Asleep in between.
     SceInt64 next = 0;
@@ -3432,7 +3150,7 @@ int mainThread(SceSize, void*) {
         if (g_svc && (now >= next || g_pollSoon)) {
             g_pollSoon = false;
             pollMusic();
-            const bool drawn = g_screenAlive && now - g_lastTick < 500000;
+            const bool drawn = g_screenAlive && !lockScreenOff() && now - g_lastTick < 500000;
             next = now + (g_fastPolls > 0 ? 50000 : drawn ? 250000 : 2000000);
             if (g_fastPolls > 0) g_fastPolls--;
             now = sceKernelGetProcessTimeWide();

@@ -25,8 +25,10 @@
  * Sony's code for the page passes over rows it doesn't know (read in 3.65's
  * Settings app: 0x8110E586, 0x8110E7A8, 0x8110EA4E).
  */
+#include <psp2/io/fcntl.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/modulemgr.h>
+#include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/registrymgr.h>
 #include <taihen.h>
@@ -61,7 +63,7 @@ namespace {
     "        <list_item id=\"ssp_" name "\" title=\"msg_ssp_" word "\" value=\"" value "\"/>\n"
 
 const char kPage[] =
-    "    <setting_list id=\"ssp_start_screen_plus\" title=\"msg_ssp_start_screen_plus\" icon=\"tex_spanner\">\n"
+    "    <setting_list id=\"" OUR_PAGE_ID "\" title=\"msg_ssp_start_screen_plus\" icon=\"tex_spanner\">\n"
     ROW("toggle_switch", "music", HINT("music")) "/>\n"
     ROW("toggle_switch", "notifications", HINT("notifications")) "/>\n"
     ROW("list", "primary_panel", HINT("primary_panel")) ">\n"
@@ -69,9 +71,11 @@ const char kPage[] =
     CHOICE_AS("primary_music", "music", "1")
     "      </list>\n"
     ROW("list", "glass", HINT("glass")) ">\n"
-    CHOICE("glass_light", "0")
-    CHOICE("glass_standard", "1")
+    CHOICE("glass_solid", "3")  // in the order of Sony's own ("Window Opacity", 3.65: 0x8123A110)
     CHOICE("glass_dark", "2")
+    CHOICE("glass_standard", "1")
+    CHOICE("glass_light", "0")
+    CHOICE("glass_clear", "4")
     "      </list>\n";
 
 // Peel Background, as a page of pictures: one row, for picture_page.cpp to fill.
@@ -87,6 +91,7 @@ const char kLayoutEnd[] = "</system_settings>";
 
 // And as a list, of the same choices.
 const char kPeelList[] = ROW("list", "wallpaper", HINT("wallpaper")) ">\n" PEEL_ORDER(CHOICE) "      </list>\n";
+const char kPeelListNoTheme[] = ROW("list", "wallpaper", HINT("wallpaper")) ">\n" PEEL_ALWAYS(CHOICE) "      </list>\n";
 
 const char kPageEnd[] =
     ROW("toggle_switch", "peel_zoom", HINT("peel_zoom")) "/>\n"
@@ -117,20 +122,40 @@ Settings& shown() {
     return g_shown;
 }
 
-int save(const char* key, int value) {
-    const int rc = settingsWrite(g_shown);
-    logLine("settings page: %s set to %d, %s (0x%08X)", key, value, rc < 0 ? "NOT saved" : "saved", (unsigned)rc);
+// Our pages have been left: read again for the next time, as a theme put on in between
+// changes Peel Background (settingsThemePicked, in SceShell).
+void pagesLeft() { g_haveFile = false; }
+
+// Saved, or under 0 and as it was. In the file as it is now, for the same reason.
+int save(int i, int value) {
+    Settings s, file;
+    s = shown();
+    if (settingsRead(file) > 0) s = file;
+    *settingsField(s, i) = value;
+    const int rc = settingsWrite(s);
+    if (rc >= 0) g_shown = s;
+    logLine("settings page: %s set to %d, %s (0x%08X)", settingsKey(i), value, rc < 0 ? "NOT saved" : "saved", (unsigned)rc);
     return rc;
 }
 
-// Peel Background's setting: saved, or as it was.
-int setPeel(int value) {
-    const int before = shown().wallpaper;
-    g_shown.wallpaper = value;
-    const int rc = save("wallpaper", value);
-    if (rc < 0) g_shown.wallpaper = before;
-    return rc;
+// Another theme than the Vita's own is on: asked for at every tick, looked up twice a second.
+bool themeOn() {
+    static SceInt64 at;
+    static bool on;
+    const SceInt64 now = sceKernelGetProcessTimeWide();
+    if (at && now - at < 500000) return on;
+    at = now;
+    return on = settingsThemeOn();
 }
+
+int indexOf(const char* name) {
+    for (int i = 0; name && i < kSettings; i++)
+        if (!sceClibStrcmp(name, settingsKey(i))) return i;
+    return -1;
+}
+
+// Peel Background's setting: saved, or as it was.
+int setPeel(int value) { return save(indexOf("wallpaper"), value); }
 
 // The photo list is over. Only a photo that is there, made, sets anything.
 void picked(OwnPictureResult result, void*) {
@@ -184,7 +209,8 @@ int choosePeel(int value) {
     if (rc >= 0 && value == WALLPAPER_HOME) makeHomePicture();
     return rc;
 }
-int chosenPeel() { return shown().wallpaper; }
+int chosenPeel() { return peelWith(shown().wallpaper, themeOn()); }
+int savedPeel() { return shown().wallpaper; }
 
 bool startsWith(const char* s, const char* with, unsigned n) { return s && !sceClibStrncmp(s, with, n); }
 
@@ -205,12 +231,6 @@ const char16_t* wordOf(const char* id) {
 }
 int language() { return g_language; }
 
-int indexOf(const char* name) {
-    for (int i = 0; name && i < kSettings; i++)
-        if (!sceClibStrcmp(name, settingsKey(i))) return i;
-    return -1;
-}
-
 // ── The rows that come and go ───────────────────────────────────────────────
 typedef int (*VisibleFn)(const char* id, bool* visible);
 typedef int (*ChangedFn)(const char* id, const char* value, void* row);
@@ -220,17 +240,11 @@ VisibleFn g_sonysVisible;
 ChangedFn g_sonysChanged;
 int g_shows[kRowsThatGo];  // as Settings was last told: -1 not yet
 
-bool customThemeOn() {
-    char theme[256];
-    sceClibMemset(theme, 0, sizeof(theme));
-    return sceRegMgrGetKeyStr("/CONFIG/THEME", "current_theme", theme, sizeof(theme)) >= 0 && isCustomTheme(theme);
-}
-
 int visibleOurs(const char* id, bool* visible) {
     const int rc = g_sonysVisible(id, visible);
     for (int i = 0; id && visible && i < kRowsThatGo; i++) {
         if (sceClibStrcmp(id, kRowThatGoes[i])) continue;
-        g_shows[i] = *visible = rowShows(i, shown(), customThemeOn());
+        g_shows[i] = *visible = rowShows(i, shown(), settingsPanelsThemed());
     }
     return rc;
 }
@@ -242,7 +256,7 @@ int changedOurs(const char* id, const char* value, void* row) {
     if (!id || (sceClibStrcmp(id, kRowThatMakes[0]) && sceClibStrcmp(id, kRowThatMakes[1]))) return rc;
     static uintptr_t again;
     if (!again && taiGetModuleExportFunc("SceSystemSettingsCore", 0x4562B26E, 0x84029629, &again) < 0) again = 0;
-    const bool theme = customThemeOn();
+    const bool theme = settingsPanelsThemed();
     for (int i = 0; again && i < kRowsThatGo; i++) {
         const bool to = rowShows(i, shown(), theme);
         if (g_shows[i] < 0 || g_shows[i] == to) continue;
@@ -290,7 +304,7 @@ void takePlaces() {
     g_places = table;
     visible = (uintptr_t)visibleOurs;
     changed = (uintptr_t)changedOurs;
-    logLine("settings page: rows come and go, custom theme %s", customThemeOn() ? "on" : "off");
+    logLine("settings page: rows come and go, a theme on the panels: %s", settingsPanelsThemed() ? "yes" : "no");
 }
 
 void givePlacesBack() {
@@ -301,9 +315,9 @@ void givePlacesBack() {
 }
 
 // ── Hooks ───────────────────────────────────────────────────────────────────
-enum { H_LOAD, H_UNLOAD, H_LAYOUT, H_GET_INT, H_SET_INT, H_KEYS_INFO, H_TEXT, H_COUNT };
+enum { H_LOAD, H_UNLOAD, H_LAYOUT, H_GET_INT, H_SET_INT, H_KEYS_INFO, H_TEXT, H_GROW, H_COUNT };
 tai_hook_ref_t g_refs[H_COUNT];
-SceUID g_uids[H_COUNT] = {-1, -1, -1, -1, -1, -1, -1};
+SceUID g_uids[H_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1};
 SceUID g_core = -1;  // system_settings_core
 
 // The next function in a hook's chain (TAI_CONTINUE, whose cast C++ rejects).
@@ -368,41 +382,51 @@ int layoutHook(int a, const char* xml, int size, int d) {
     };
     add(kPage, sizeof(kPage) - 1);
     if (page) add(kPeelPage, sizeof(kPeelPage) - 1);
-    else add(kPeelList, sizeof(kPeelList) - 1);
+    else if (themeOn()) add(kPeelList, sizeof(kPeelList) - 1);
+    else add(kPeelListNoTheme, sizeof(kPeelListNoTheme) - 1);
     add(kPageEnd, sizeof(kPageEnd) - 1);
     add(xml + at, end - at);
     if (page) add(kSetPage, sizeof(kSetPage) - 1);
     add(xml + end, size - end);
     const int rc = next(a, g_text, to, d);
     takePlaces();
-    if (page) picturePageWatch({chosenPeel, choosePeel, wordOf, language});
+    if (page) picturePageWatch({chosenPeel, savedPeel, choosePeel, wordOf, language, themeOn, settingsTheme, pagesLeft});
     return rc;
 }
 
 int getIntHook(const char* category, const char* name, int* value) {
     if (!ours(category)) return nextOf<int (*)(const char*, const char*, int*)>(H_GET_INT)(category, name, value);
     const int i = indexOf(name);
-    if (value) *value = i >= 0 ? *settingsField(shown(), i) : 0;
+    if (!value) return 0;
+    *value = i >= 0 ? *settingsField(shown(), i) : 0;
+    if (i >= 0 && settingsField(shown(), i) == &g_shown.wallpaper) *value = chosenPeel();
     return 0;
 }
 
 int setIntHook(const char* category, const char* name, int value) {
-    if (!ours(category)) return nextOf<int (*)(const char*, const char*, int)>(H_SET_INT)(category, name, value);
+    if (!ours(category)) {
+        const int rc = nextOf<int (*)(const char*, const char*, int)>(H_SET_INT)(category, name, value);
+        // Restore Default Settings (0xBDFA6 in Settings on 3.65), where Sony's start screen
+        // picture goes too: ours with it, and every setting. The Vita restarts after it.
+        if (rc >= 0 && value == 0x20 && category && name && !sceClibStrcmp(category, "/CONFIG/SYSTEM") &&
+            !sceClibStrcmp(name, "init_settings")) {
+            const char* const files[4] = {SETTINGS_PATH, SETTINGS_NEW, OWN_PICTURE_FILE, OWN_PICTURE_WHOLE_FILE};
+            for (const char* file : files) sceIoRemove(file);
+            g_haveFile = false;
+            logLine("settings page: Sony's defaults restored: ours too");
+        }
+        return rc;
+    }
     const int i = indexOf(name);
     if (i < 0 || !settingsValid(i, value)) return 0;
     if (settingsField(shown(), i) == &g_shown.wallpaper) {
         if (value == WALLPAPER_OWN) ownPicturePick(30, picked, NULL);  // that list closes first
-        else choosePeel(value);
+        else if (const int rc = choosePeel(value)) sonysError(rc);
         return 0;
     }
     // Saved, or as it was, with Sony's error: as Peel Background's.
-    int& field = *settingsField(shown(), i);
-    const int before = field;
-    field = value;
-    const int rc = save(settingsKey(i), value);
-    if (rc >= 0) return 0;
-    field = before;
-    sonysError(rc);
+    const int rc = save(i, value);
+    if (rc < 0) sonysError(rc);
     return 0;
 }
 
@@ -420,10 +444,17 @@ int keysInfoHook(const char* category, KeysInfo* info, int c) {
 
 const char16_t* textHook(void* a, const char** id) {
     if (id && startsWith(*id, "msg_ssp_", 8)) {
+        readLanguage();  // it can change while Settings is open, and Sony asks for every word again
         takePlaces();  // our page's title, asked for before the page is made
         if (const char16_t* text = wordFor(*id + 8)) return text;
     }
     return nextOf<const char16_t* (*)(void*, const char**)>(H_TEXT)(a, id);
+}
+
+// Sony's Start Screen page, once a photo is picked there: one 8 MB for it and ours.
+int growHook(int size, int unknown) {
+    typedef int (*F)(int, int);
+    return sonysPhotoMemory(nextOf<F>(H_GROW), size, unknown);
 }
 
 void release(int h) {
@@ -451,7 +482,11 @@ SceUID loadHook(const char* path, SceSize args, void* argp, int flags, SceKernel
     if (g_uids[H_GET_INT] >= 0 && g_uids[H_SET_INT] >= 0 && g_uids[H_KEYS_INFO] >= 0 && g_uids[H_TEXT] >= 0)
         g_uids[H_LAYOUT] = taiHookFunctionImport(&g_refs[H_LAYOUT], "SceSettings", 0x3D643CE8, 0x19FE55A8,
                                                  (const void*)layoutHook);  // scePafMiscLoadXmlLayout
-    if (g_uids[H_LAYOUT] < 0)
+    if (g_uids[H_LAYOUT] >= 0) {
+        g_uids[H_GROW] = taiHookFunctionImport(&g_refs[H_GROW], "SceSettings", 0x8AF17416, 0x842FCE8C,
+                                               (const void*)growHook);  // sceAppMgrGrowMemory
+        if (g_uids[H_GROW] < 0) logLine("settings page: Sony's page asks for 8 MB of its own (0x%08X)", (unsigned)g_uids[H_GROW]);
+    } else
         logLine("settings page: not hooked (0x%08X 0x%08X 0x%08X 0x%08X 0x%08X)", (unsigned)g_uids[H_GET_INT],
                 (unsigned)g_uids[H_SET_INT], (unsigned)g_uids[H_KEYS_INFO], (unsigned)g_uids[H_TEXT],
                 (unsigned)g_uids[H_LAYOUT]);

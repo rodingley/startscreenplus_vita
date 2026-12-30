@@ -45,6 +45,7 @@ SceOff sceIoLseek(SceUID fd, SceOff at, int from);
 int sceIoPread(SceUID fd, void* p, SceSize n, SceOff at);
 int sceIoPwrite(SceUID fd, const void* p, SceSize n, SceOff at);
 int sceIoClose(SceUID fd);
+int sceIoSyncByFd(SceUID fd, int flag);
 int sceIoMkdir(const char* path, int mode);
 int sceIoRemove(const char* path);
 int sceIoRename(const char* from, const char* to);
@@ -59,6 +60,7 @@ int taiGetModuleExportFunc(const char* module, uint32_t lib, uint32_t nid, uintp
 int sceAppMgrGetRunningAppIdListForShell(SceInt32* ids, int n);
 SceUID sceAppMgrGetProcessIdByAppIdForShell(SceInt32 id);
 int sceAppMgrGetNameById(SceUID pid, char* name);
+int sceAppMgrGetDevInfo(const char* dev, uint64_t* size, uint64_t* left);
 enum { SCE_APPMGR_APP_PARAM_CATEGORY = 8 };
 int sceAppMgrAppParamGetString(int pid, int param, char* s, SceSize n);
 int scePowerIsLowBattery();
@@ -77,6 +79,7 @@ inline int sceKernelExitDeleteThread(int) { return 0; }
 #define sceClibMemmove memmove
 #define sceClibMemcmp memcmp
 int sceRegMgrGetKeyInt(const char* where, const char* name, int* value);
+int sceRegMgrGetKeyStr(const char* where, const char* name, char* value, SceSize size);
 #define sceClibStrcmp strcmp
 #define sceClibStrncmp strncmp
 #define sceClibStrnlen strnlen

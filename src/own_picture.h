@@ -44,10 +44,34 @@ enum OwnPictureResult {
 // Settings app.
 bool ownPicturePick(int frames, void (*done)(OwnPictureResult result, void* arg), void* arg);
 
+// Whether one is being picked, from the call above until its done.
+bool ownPicturePicking();
+
 // Sony's "Please wait..." over the Settings app, and its box for an error with
 // the error's number. On its UI thread.
 void sonysWait(bool on);
 void sonysError(int code);
+
+// The 8 MB more a photo needs in the Settings app, once as long as it runs: there is this
+// plugin's page and Sony's own Start Screen page (0x811140EE), and whichever asks first, the
+// other uses the same. ask: Sony's function, on the UI thread, where both ask. 0 or an error.
+class PhotoMemory {
+public:
+    template <class Ask>
+    int have(Ask ask) {
+        if (m_there) return 0;
+        const int rc = ask();
+        m_there = rc >= 0;
+        return rc;
+    }
+    bool there() const { return m_there; }
+
+private:
+    bool m_there = false;
+};
+const int kPhotoMemory = 8 << 20;
+// Sony's page asks (settings_page.cpp).
+int sonysPhotoMemory(int (*ask)(int size, int unknown), int size, int unknown);
 
 // Whether a picture has been picked before (the file is there, whole).
 bool ownPictureThere();

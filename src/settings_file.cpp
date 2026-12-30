@@ -10,7 +10,7 @@ struct Item {
     int standard, most;  // values run from 0 to most
 };
 const Item kItems[kSettings] = {
-    {"glass", &Settings::glass, GLASS_STANDARD, GLASS_DARK},
+    {"glass", &Settings::glass, GLASS_STANDARD, GLASS_CLEAR},
     {"music", &Settings::music, 1, 1},
     {"notifications", &Settings::notifications, 1, 1},
     {"back_button", &Settings::backButton, 1, 1},

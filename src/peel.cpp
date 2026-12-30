@@ -48,7 +48,6 @@
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/modulemgr.h>
 #include <psp2/kernel/processmgr.h>
-#include <psp2/registrymgr.h>
 #include <psp2/touch.h>
 #include <taihen.h>
 
@@ -79,8 +78,10 @@ PeelPafFn g_peelPaf[] = {
     {"Widget::ClearKeycode", 0x073F8C68, 0x164BFFA5, 0},  // SceShell's own import
     {"Handler::AddEventListener", 0x073F8C68, 0xFB7FE189, 0},
     {"Widget::SetPos", 0x073F8C68, 0xE29AB31F, 0},
+    {"ScePafMisc::(the button setup in use)", 0x3D643CE8, 0x9CB5D72E, 0},
 };
-enum { PEEL_SET_KEYCODE, PEEL_CLEAR_KEYCODE, PEEL_ADD_LISTENER, PEEL_SET_POS };
+enum { PEEL_SET_KEYCODE, PEEL_CLEAR_KEYCODE, PEEL_ADD_LISTENER, PEEL_SET_POS, PEEL_BUTTON_SETUP };
+typedef int (*SetupFn)();
 
 typedef int (*KeycodeFn)(paf::ui::Widget*, uint32_t);
 typedef int (*AddListenerFn)(paf::ui::Handler*, int, paf::ui::EventListener*, bool);
@@ -257,16 +258,10 @@ bool isPageTurn(uint32_t p) {
     return (uint32_t)name >= lo && (uint32_t)name < hi && !sceClibStrncmp(name, "pageturn", 9);
 }
 
-// The back button on this setup, from the system's own setting:
-// /CONFIG/SYSTEM/button_assign, 0 when ○ is enter (× is back), 1 when × is
-// enter (○ is back).
-void readButtonSetup() {
-    int assign = -1;
-    const int rc = sceRegMgrGetKeyInt("/CONFIG/SYSTEM", "button_assign", &assign);
-    g_back = (rc >= 0 && assign == 0) ? SCE_CTRL_CROSS : SCE_CTRL_CIRCLE;
-    if (rc < 0)
-        logLine("peel: button setup not read (0x%08X): back taken as circle", (unsigned)rc);
-}
+// The back button PAF takes for this SceShell: the one its page turn answers to. It reads
+// /CONFIG/SYSTEM/button_assign once, as SceShell starts (libpaf 0x56C98), so not the
+// setting itself, which HENkaku Settings changes at once: 0 is ×, 1 is ○.
+void readButtonSetup() { g_back = ((SetupFn)g_peelPaf[PEEL_BUTTON_SETUP].fn)() ? SCE_CTRL_CIRCLE : SCE_CTRL_CROSS; }
 
 void arm(bool on) {
     if (!g_turn || on == g_armed) return;
@@ -411,7 +406,6 @@ void peelStartScreen(uint32_t lockObj) {
         logLine("peel: no page turn at +0x24 (0x%08X), no button peel", (unsigned)turn);
         return;
     }
-    readButtonSetup();
     paf::ui::Widget* w = (paf::ui::Widget*)turn;
     const AddListenerFn add = (AddListenerFn)g_peelPaf[PEEL_ADD_LISTENER].fn;
     const int gen = g_gen + 1;
@@ -453,6 +447,7 @@ void peelTick() {
     SceCtrlData pad;
     sceClibMemset(&pad, 0, sizeof(pad));
     if (sceCtrlPeekBufferPositive(0, &pad, 1) < 0) return;
+    if (!g_backDown) readButtonSetup();  // (a hold is never cut)
     const bool back = (pad.buttons & g_back) != 0;
     const uint32_t others = pad.buttons & kAllButtons & ~g_back;
     SceTouchData touch;
@@ -476,7 +471,13 @@ void peelTick() {
     g_backDown = true;
     g_holdSince = sceKernelGetProcessTimeWide();
     g_holdCounts = g_armed;
-    if (g_armed) return;
+    if (g_armed) {
+        // As a finger on the peel does: the Vita doesn't go to sleep in the middle of the
+        // hold. (The start screen's own buttons for that are only
+        // PS and the volume: 0x23B93E on 3.65.) Once a press.
+        sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+        return;
+    }
     if (g_lastOthers == 0xFFFFFFFFu)
         logLine("peel: hold not counted: held since the start screen came");
     else if (!g_lastOthers)

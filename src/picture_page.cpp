@@ -19,19 +19,20 @@
  * owner (system_settings_core 0x81008A86).
  *
  * The three: what the home screen shows, its first page's picture or, when it
- * is the one in use, the page SceShell follows (home_picture.cpp), with its
- * theme's own name from app.db; the photo while it is the one in use, or else
- * Sony's empty tile; and Sony's blue. How they are chosen: peel_page.h. With a theme's
- * picture on the home screen, the first page has that theme's small one, as
- * Sony's page and the Themes list have it, and the second the picture itself.
+ * is the one in use, the page SceShell follows (home_picture.cpp), with the name
+ * of the theme that is on, from app.db; the photo while it is the one in use, or else
+ * Sony's empty tile; and Sony's blue. How they are chosen: peel_page.h. The first page
+ * has that theme's small picture, as Sony's page and the Themes list have it, and the
+ * second the home screen's itself.
  *
  * Settings may make a row again at any time, so no widget is kept from one tick
  * to the next. With nothing to do a tick looks at none at all: a row can't go
  * without its buttons, and their listeners say so as they go. The pictures are
- * read as Theme & Background opens, on a thread with the priority of Sony's own
- * for them, so they are there as the page opens; the home screen's is looked at
- * again then. Their memory, from PAF's GraphMem, is given back once Theme &
- * Background has closed and nothing uses them. Nothing is hooked, and the one
+ * read as Start Screen Plus opens, on a thread with the priority of Sony's own
+ * for them, so they are there as the page in it opens; the home screen's is looked at
+ * again then. Their memory, from PAF's GraphMem, is given back once Start Screen Plus
+ * has closed and nothing uses them: Settings has about 1 MB left as Theme & Background
+ * opens (30 Dec 2026), and the rest of it is Sony's pages'. Nothing is hooked, and the one
  * address used is in Sony's button (kOffColour).
  */
 #include <psp2/io/fcntl.h>
@@ -92,6 +93,7 @@ PageFn g_pagePaf[] = {
     {"ListView::GetCellSize", 0x073F8C68, 0xEFC9567F, 0},
     {"Plane::SetTexture", 0x073F8C68, 0x440A9334, 0},
     {"Button::SetTexture", 0x073F8C68, 0xEE87354F, 0},
+    {"Widget::Hide", 0x073F8C68, 0x4588699E, 0},
     {"Box::TypeName", 0x073F8C68, 0x065D3B50, 0},
     {"Plane::TypeName", 0x073F8C68, 0x60C533C8, 0},
     {"Button::TypeName", 0x073F8C68, 0xB773464D, 0},
@@ -109,7 +111,7 @@ PageFn g_pagePaf[] = {
 };
 enum {
     P_FIND, P_ROOT, P_OPEN, P_GET_TEXTURE, P_CALLS_ADD, P_CALLS_REMOVE, P_CHILD, P_SIZE, P_ALPHA, P_GET_SIZE, P_LISTEN,
-    P_FOCUS, P_DISABLE, P_LETTERS, P_ITEM, P_CELL_SIZE, P_GET_CELL, P_PLANE_TEXTURE, P_BUTTON_TEXTURE, P_BOX_TYPE, P_PLANE_TYPE,
+    P_FOCUS, P_DISABLE, P_LETTERS, P_ITEM, P_CELL_SIZE, P_GET_CELL, P_PLANE_TEXTURE, P_BUTTON_TEXTURE, P_HIDE, P_BOX_TYPE, P_PLANE_TYPE,
     P_BUTTON_TYPE, P_LIST_TYPE, P_PAF_NEW, P_PAF_DELETE, P_ALLOC, P_FREE, P_NEW, P_SURFACE, P_ADDREF, P_RELEASE, P_PAGE_PTR, P_RAW,
     P_COUNT
 };
@@ -124,6 +126,7 @@ typedef void (*CallsFn)(void (*)(void*), void*);
 typedef Widget* (*ChildFn)(Widget*, const paf::IDParam&, int);
 typedef void (*SetV4Fn)(Widget*, const float* v, void* timer, int anim, int, float, void*, void*) SONY_FLOATS;
 typedef void (*AlphaFn)(Widget*, float alpha, void* timer, int anim, int, float, void*, void*) SONY_FLOATS;
+typedef void (*HideFn)(Widget*, void* timer, int, float delay, void*) SONY_FLOATS;
 typedef int (*ListenFn)(Widget*, int type, paf::ui::EventListener*, bool);
 typedef int (*FocusFn)(Widget*, const void* how);
 typedef void (*DisableFn)(Widget*, bool);
@@ -210,9 +213,9 @@ constexpr uint32_t idOf(const char* name) {
     return h[0] + a;
 }
 static_assert(idOf("") == 0xDA39A3EE, "SHA-1");  // Sony's files have it as the number of no name
-static_assert(sizeof(PICTURE_ROW_ID) < 50 && sizeof(PICTURE_PAGE_ID) < 50, "one block of SHA-1");
+static_assert(sizeof(OUR_PAGE_ID) < 50 && sizeof(PICTURE_ROW_ID) < 50 && sizeof(PICTURE_PAGE_ID) < 50, "one block of SHA-1");
 static_assert(sizeof(PICTURE_SET_ROW_ID) < 50 && sizeof(PICTURE_SET_PAGE_ID) < 50, "one block of SHA-1");
-constexpr uint32_t kPageId = idOf(PICTURE_PAGE_ID), kRowId = idOf(PICTURE_ROW_ID);
+constexpr uint32_t kOursId = idOf(OUR_PAGE_ID), kPageId = idOf(PICTURE_PAGE_ID), kRowId = idOf(PICTURE_ROW_ID);
 constexpr uint32_t kSetPageId = idOf(PICTURE_SET_PAGE_ID), kSetRowId = idOf(PICTURE_SET_ROW_ID);
 
 struct HashID {  // laid out like paf::IDParam, without constructing one
@@ -294,6 +297,9 @@ int g_found;     // 0 not looked up yet, 1 all found, -1 not
 bool g_failed;   // one of Sony's parts wasn't there: a list from the next layout on
 bool g_watching;
 int g_away;      // ticks since Theme & Background was last seen
+int g_left;      // and since one of our pages was
+const int kLeft = 10;  // more than from one page to the next
+bool g_closing;  // told already that they have gone
 bool g_open;     // the page or its second one
 bool g_ready;    // with memory for its pictures, or none to be had: g_picture is this opening's
 SceInt64 g_openedAt;
@@ -303,7 +309,8 @@ volatile bool g_again[kPeelChoices];  // the picture is another by now
 volatile bool g_homeLook;             // whether the home screen's is: for the thread
 
 // The row: how far it is filled, and what it shows.
-int g_dressed;            // places done, from the left
+int g_first;              // the choice in the first place: peelFirst, as the page opened
+int g_dressed;            // the choices from there on that have their place done
 bool g_filled;
 const int kNotKnown = -2;
 int g_marked;             // the setting whose place has the check mark, or kNoMark
@@ -431,8 +438,10 @@ int ofBlue(uint8_t* out, SmallSize* is, uint8_t* work) {
 // The home screen's, both of them.
 HomeBox g_box;
 int findBox(uint8_t* work, bool anyName, HomeBox* box, uint16_t* name, int room) {
+    char theme[kThemeName];
+    g_setting.theme(theme);
     ReadFile db(kAppDb);
-    return db.fd < 0 ? db.fd : homeBoxFind(db, g_setting.chosen() == WALLPAPER_HOME, g_setting.language(), anyName, work, box, name, room);
+    return db.fd < 0 ? db.fd : homeBoxFind(db, g_setting.chosen() == WALLPAPER_HOME, theme, g_setting.language(), anyName, work, box, name, room);
 }
 const int kNoPackage = 1;
 int ofPackage(uint8_t* out, SmallSize* is, uint8_t* work) {
@@ -457,6 +466,7 @@ int ofHome(uint8_t* out, SmallSize* is, uint8_t* work) {
     }
     if (n < 0) return n;
     g_homePage = n;
+    if (!((uint16_t*)g_name)[0]) logLine("picture page: the theme that is on has no name in the list of themes: Home Screen");
     const int small = ofPackage(roomOf(kPackage), &g_size[kPackage], work);
     if (small == -5) return -5;
     tellPackage(small);  // on the page before the other is begun
@@ -496,6 +506,7 @@ int nextPicture() {
     int next = -1;
     for (int i = 0; i < kPeelChoices; i++) {
         const bool home = kPeelOrder[i].wallpaper == WALLPAPER_HOME;
+        if (home && !g_setting.themeOn()) continue;  // no place for it
         if (home ? next < 0 && homeAsked(g_picture[i], g_picture[kPackage]) :
             g_picture[i] == PICTURE_ASKED && (next < 0 || kPeelOrder[next].wallpaper == WALLPAPER_HOME)) next = i;
     }
@@ -585,7 +596,7 @@ Surface* const* surfaceOf(int i) {
     return NULL;
 }
 
-// Once Theme & Background is there: what is left of the time before goes first.
+// Once Start Screen Plus is there: what is left of the time before goes first.
 bool givenBack(bool now);
 void getMemory() {
     if (!givenBack(false)) return;
@@ -602,7 +613,7 @@ void getMemory() {
     g_ready = true;
 }
 
-// Once Theme & Background has gone: the thread stopped, every reference of ours, then
+// Once Start Screen Plus has gone: the thread stopped, every reference of ours, then
 // the memory. True when there is nothing left to give back.
 bool givenBack(bool now) {
     g_enough = true;
@@ -759,12 +770,15 @@ void tellRow(const char* what, int code, const Row& row) {
             heightOf(row.box), row.cell(), g_dressed, kPeelChoices, g_madeAgain);
 }
 
+// The place of a choice.
+uint32_t placeFor(int i) { return kPlaces[i - g_first]; }
+
 // The row: false when something of Sony's isn't as expected.
 bool fillRow(paf::Plugin* theme, Widget* page) {
     const Row row(page, kRowId, kRowH);
     if (!row.box) return true;  // Settings hasn't made it yet
     if (!g_filled && !part(row.box, kPlaces[0], -1)) {
-        g_dressed = 0;
+        g_dressed = g_first;
         g_rowGone = false;  // told of the one before
         timeLeft();  // this tick's one thing, if it's slow
         const int rc = open(theme, kRowTemplate, row.box);
@@ -774,7 +788,7 @@ bool fillRow(paf::Plugin* theme, Widget* page) {
     }
     for (; g_dressed < kPeelChoices; g_dressed++) {
         if (!timeLeft()) return true;
-        Widget* place = part(row.box, kPlaces[g_dressed], -1);
+        Widget* place = part(row.box, placeFor(g_dressed), -1);
         if (!place) return cant("Sony's row lacks a place", g_dressed);
         if (!dress(theme, place, g_dressed)) return cant("a place of Sony's row lacks a part", g_dressed);
     }
@@ -787,13 +801,21 @@ bool fillRow(paf::Plugin* theme, Widget* page) {
         Widget* first = part(row.box, kPlaces[0], -1);
         first = first ? part(first, kButton, P_BUTTON_TYPE) : NULL;
         if (first) paf_<FocusFn>(P_FOCUS)(first, NULL);
+        // A place with nothing in it, as Sony's row has it (0x811184F4).
+        for (int i = kPeelChoices - g_first; i < kPeelChoices; i++) {
+            Widget* const place = part(row.box, kPlaces[i], -1);
+            Widget* const button = place ? part(place, kButton, P_BUTTON_TYPE) : NULL;
+            if (!button) return cant("Sony's row lacks a place", i);
+            ((HideFn)g_pagePaf[P_HIDE].fn)(button, NULL, 2, 0.0f, NULL);
+            setAlpha(place, 0);
+        }
         row.show(kRowH);
         return true;  // dressed further from the next tick
     }
     const int mark = markOn(g_setting.chosen(), g_covered);
     const SceInt64 now = sceKernelGetProcessTimeWide();
-    for (int i = 0; i < kPeelChoices; i++) {
-        Widget* place = part(row.box, kPlaces[i], -1);
+    for (int i = g_first; i < kPeelChoices; i++) {
+        Widget* place = part(row.box, placeFor(i), -1);
         if (!place) return cant("Sony's row lost a place", i);
         if (g_marked != mark)
             if (Widget* check = part(place, kCheck, P_PLANE_TYPE)) setAlpha(check, kPeelOrder[i].wallpaper == mark ? 1 : 0);
@@ -833,7 +855,7 @@ bool fillRow(paf::Plugin* theme, Widget* page) {
 }
 bool rowWants() {
     if (!g_filled || g_marked != markOn(g_setting.chosen(), g_covered) || g_focusOn >= 0) return true;
-    for (int i = 0; i < kPeelChoices; i++) {
+    for (int i = g_first; i < kPeelChoices; i++) {
         int which;
         if ((shownIn(i, &which) == PICTURE_MADE) != g_worn[i] || g_wornAt[i]) return true;
         if (kPeelOrder[i].wallpaper == WALLPAPER_HOME && !g_named && homeNamed()) return true;
@@ -842,6 +864,10 @@ bool rowWants() {
 }
 
 int choose(int i) { return g_setting.choose(kPeelOrder[i].wallpaper); }
+void chooseNow(int i) {
+    const int rc = choose(i);
+    if (rc < 0) sonysError(rc);
+}
 // Select on the second page, or that page given up: Sony's box, and the rest
 // once it's on the screen.
 void setPressed() {
@@ -856,8 +882,9 @@ void selectTick() {
     if (rc < 0) sonysError(rc);
 }
 void tapped(int i) {
+    if (ownPicturePicking()) return;  // the photo list is on its way over this page
     if (peelTap(kPeelOrder[i].wallpaper, g_openPage && g_goBack) != TAP_SECOND) {
-        choose(i);
+        chooseNow(i);
         return;
     }
     // The first page's row, seen just now, says whether a height can be told.
@@ -871,7 +898,7 @@ void tapped(int i) {
     if (rc >= 0) return;
     logLine("picture page: the second page didn't open (0x%08X): %s set at once", (unsigned)rc, kPeelOrder[i].word);
     g_set = SetPage();
-    choose(i);
+    chooseNow(i);
 }
 
 // The template of the second page, in its row: false when Sony's parts aren't
@@ -881,8 +908,9 @@ bool fillSet(paf::Plugin* theme, Widget* page, const Row& row) {
     Widget *all = part(row.box, kSetGroup, -1), *button = all ? part(all, kSetButton, P_BUTTON_TYPE) : NULL;
     if (!button) return false;
     listen(button, kSetPress);
-    // The one in use already: off, its word as white as before (0x811162C4).
-    if (kPeelOrder[g_tapped].wallpaper == g_setting.chosen()) {
+    // The one in use already: off, its word as white as before (0x811162C4). (Default is
+    // there to be picked while it only stands in for the theme's picture.)
+    if (kPeelOrder[g_tapped].wallpaper == g_setting.saved()) {
         float*& colour = *(float**)((uint32_t)button + kOffColour);
         if (!colour) colour = (float*)paf_<NewFn>(P_PAF_NEW)(4 * sizeof(float));  // the button's to delete
         for (int k = 0; colour && k < 4; k++) colour[k] = 1;
@@ -972,6 +1000,11 @@ void leaves(int i, bool worn) {
 void picturesTick() {
     if (!g_ready) return getMemory();
     if (!g_memory) return;
+    if (ownPicturePicking()) {
+        g_enough = true;
+        return;
+    }
+    if (!g_working) g_enough = false;
     for (int i = 0; i < kPeelChoices; i++) {
         if (g_picture[i] == PICTURE_NONE && boxShows(kPeelOrder[i].wallpaper, g_setting.chosen())) {
             g_picture[i] = PICTURE_ASKED;
@@ -998,7 +1031,7 @@ void pageTick(paf::Plugin* theme, Widget* page, bool second) {
     g_ticks++;
     if (g_rowGone) {
         g_rowGone = false;
-        g_dressed = 0;
+        g_dressed = g_first;
         g_filled = false;
     }
     // Back from the second page: the focus on the one that was tapped (0x81118B4E).
@@ -1024,27 +1057,33 @@ void tick(void*) {
     g_away = userPointer(theme) ? 0 : g_away + 1;
     selectTick();
     if (!page && !second && g_open) pageClosed();
-    if (g_away) {
-        if (g_away == 1) {
+    const bool here = page || second || rootOf(theme, kOursId) || (ownPicturePicking() && !g_away);
+    g_left = here ? 0 : g_left + 1;
+    if (g_away || g_left > kLeft) {
+        if (!g_closing) {
             g_closedAt = from;
             g_waitSaid = g_ready = false;
+            g_setting.left();
         }
+        g_closing = true;
         if (!givenBack(false) || g_away <= 600) return;
         paf_<CallsFn>(P_CALLS_REMOVE)(tick, NULL);
         g_watching = false;
         return;
     }
+    if (!here) return;
+    g_closing = false;
     if (!g_failed) picturesTick();
     if (!page && !second) return;
     if (!g_open) {
         g_open = true;
         g_ticks = g_madeAgain = 0;
         g_focusOn = -1;
-        g_dressed = 0;
+        g_first = g_dressed = peelFirst(g_setting.themeOn());
         g_filled = g_named = g_rowGone = g_covered = false;
         g_marked = kNotKnown;
         for (int i = 0; i < kPeelChoices; i++) g_worn[i] = false;
-        g_homeLook = g_ready && g_picture[placeOf(WALLPAPER_HOME)] == PICTURE_MADE;
+        g_homeLook = g_ready && !g_first;
         g_openedAt = from;
     }
     if (!g_failed) pageTick(theme, page, second != NULL);
@@ -1076,7 +1115,7 @@ void picturePageWatch(const PicturePageSetting& setting) {
     __sync_synchronize();
     if (g_watching || g_found <= 0) return;
     g_watching = true;
-    g_away = 0;
+    g_away = g_left = 0;
     paf_<CallsFn>(P_CALLS_ADD)(tick, NULL);
 }
 
@@ -1085,6 +1124,7 @@ void picturePageNewPicture() {
     g_again[photo] = true;
     g_focusOn = photo;
 }
+bool picturePageStill() { return !g_working; }
 int picturePageHome() { return g_homePage; }
 
 void picturePageStop() {

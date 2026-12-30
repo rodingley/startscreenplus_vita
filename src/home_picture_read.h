@@ -49,14 +49,15 @@ int homeConvert(const HomeFile& in, const HomePage& page, const HomeOut& out, ui
 // The same file of one of Sony's waves (home_wave.h): -2 for one it doesn't know.
 int homeMakeWave(int wave, const HomeOut& out, uint8_t* work, int (*idle)(void*), void* arg);
 
-// The name of the theme a picture belongs to (its file's path), as Settings'
-// theme pages show it: app.db's tbl_theme, in the system language (as the
+// A theme's name (theme: its folder, as the registry has the one that is on), as
+// Settings' theme pages show it: app.db's tbl_theme, in the system language (as the
 // registry numbers them) or the theme's own. UTF-16, its end included in room;
-// its length, 0 for a picture that is no theme's, or -1 as above.
+// its length, 0 for one that isn't in the list, or -1 as above.
 // package: that theme's small picture, as Sony's Themes list and Start Screen
 // page have it (packageImageFilePath, Settings app 0x8111381A), its whole path;
-// empty for none.
-int homeReadTitle(const HomeFile& db, const char* picture, int language, uint8_t* work, uint16_t* title, int room, char* package = 0,
+// empty for none. A theme from the PlayStation Store is locked in its folder: SceShell
+// keeps all of the one that is on, unlocked, in ur0:shell/theme (3.65: 0x5AFC, 0x520C).
+int homeReadTitle(const HomeFile& db, const char* theme, int language, uint8_t* work, uint16_t* title, int room, char* package = 0,
                   int packageRoom = 0);
 
 // Small pictures, for the settings page (picture_page.cpp): R, G, B, A for each pixel, top

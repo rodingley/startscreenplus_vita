@@ -134,6 +134,7 @@ int main() {
     // 0x8111C5FA: the theme that is on, the photo, Default.
     want(kPeelChoices == 3 && kPeelOrder[0].wallpaper == WALLPAPER_HOME && kPeelOrder[1].wallpaper == WALLPAPER_OWN &&
              kPeelOrder[2].wallpaper == WALLPAPER_DEFAULT, "the order");
+    want(peelFirst(true) == 0 && kPeelOrder[peelFirst(false)].wallpaper == WALLPAPER_OWN, "without a theme: the photo and Default");
     for (int chosen : {(int)WALLPAPER_HOME, (int)WALLPAPER_DEFAULT, (int)WALLPAPER_OWN})
         want(boxShows(WALLPAPER_HOME, chosen) && boxShows(WALLPAPER_DEFAULT, chosen), "the other two always have their picture", chosen);
     want(pictureAlpha(WALLPAPER_OWN, 0) == 1, "a photo is there at once");

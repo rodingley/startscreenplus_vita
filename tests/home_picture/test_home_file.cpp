@@ -23,6 +23,7 @@
 struct Kept {
     std::string start;  // its first bytes; the rest of a picture isn't looked at
     SceOff size = 0;
+    int day = 0;
 };
 typedef std::shared_ptr<Kept> File;
 static std::map<std::string, File> g_files;
@@ -100,6 +101,7 @@ int sceIoGetstat(const char* path, SceIoStat* st) {
     step();
     if (!g_files.count(path)) return -2;
     st->st_size = g_files[path]->size;
+    st->st_mtime.day = (unsigned short)g_files[path]->day;
     return 0;
 }
 int sceIoMkdir(const char*, int) { return 0; }
@@ -116,7 +118,9 @@ extern "C" int ssm_sceKernelGetMemBlockBase(SceUID, void** base) {
 
 // ── A picture: only what it is of ───────────────────────────────────────────
 static const char kBad[] = "ux0:bad.png", kPhoto[] = "ur0:shell/tabpaper/63900000000000000.dds", kTheme[] = "ux0:customtheme/One/bg.png";
+static int g_makes;
 static int written(const HomeOut& out, const std::string& what, int (*idle)(void*), void* arg) {
+    g_makes++;
     for (int i = 0; i < 9; i++)
         if (idle(arg) < 0) return -5;
     const uint8_t last = 0;
@@ -229,14 +233,25 @@ static void want(bool ok, const char* what) {
 }
 static const std::string* textOf(const char* path) { return g_files.count(path) ? &g_files[path]->start : NULL; }
 // The picture there and its line are of the same one, or it isn't used.
-static bool together() {
-    const std::string *line = textOf(HOME_PICTURE_FROM), *is = textOf(HOME_PICTURE_FILE);
+static bool ofOne(const char* from, const char* file) {
+    const std::string *line = textOf(from), *is = textOf(file);
     if (!line || !is) return true;
     const std::string what = is->c_str();
     if (line->find("\nnone") != std::string::npos) return false;
     // (One made before 2.1 begins with 1, and is made again: right() doesn't take it.)
     const bool wave = !what.compare(0, 5, "wave "), old = !wave && line->compare(0, 2, "2 ");
     return (!old || what == "ux0:customtheme/Old/bg.png") && !line->compare(2, what.size(), what) && (*line)[1] == ' ' && (*line)[0] == (wave || old ? '1' : '2') && (line->size() == 2 + what.size() || (*line)[2 + what.size()] == ' ');
+}
+// And of each one kept from before.
+static bool together() {
+    bool ok = ofOne(HOME_PICTURE_FROM, HOME_PICTURE_FILE);
+    for (int i = 0; i < kHomeKept; i++) {
+        const std::string kept = HOME_KEPT + std::to_string(i);
+        ok = ok && ofOne((kept + ".txt").c_str(), (kept + ".p8").c_str());
+        const std::string* const line = textOf((kept + ".txt").c_str());
+        ok = ok && (!line || (*line)[0] == '2' || !line->compare(0, 7, "1 wave "));  // none of before 2.1
+    }
+    return ok;
 }
 // It's that page's: its picture, or none for one there can't be.
 static const char* g_pages[] = {"wave 0", "wave 5", kPhoto, NULL};
@@ -334,7 +349,8 @@ static int readString(void* c, uint32_t at, void* to, uint32_t n) {
     return (int)n;
 }
 // What the settings page shows for the home screen: "<page>: <picture>, <name>".
-static std::string box(std::string db, const char* line) {
+static const char kOne[] = "ux0:customtheme/One", kVitas[] = "vs0:data/internal/theme";
+static std::string box(std::string db, const char* line, const char* theme = kVitas) {
     g_files.clear();
     if (line) put(HOME_PICTURE_FROM, line);
     std::vector<uint8_t> work(kHomeDbWork);
@@ -345,19 +361,19 @@ static std::string box(std::string db, const char* line) {
     const int n = shell::homePictureBox(f, line != NULL, work.data(), &p, &fromFile);
     if (n < 0) return "refused";
     std::string s = std::to_string(n) + (fromFile ? ", the file: " : ": ") + (p.path[0] ? p.path : "wave " + std::to_string(p.wave)) + ", ";
-    const int m = homeReadTitle(f, p.path, 1, work.data(), title, 128);
+    const int m = homeReadTitle(f, theme, 1, work.data(), title, 128);
     for (int i = 0; i < m; i++) s += (char)title[i];
     return s + (m < 0 ? "refused" : m ? "" : "no name");
 }
 
 // All of the home screen's box, with those files there: "<page>: <its line> | <its theme's small one's>, <name>".
 static HomeBox g_last;
-static std::string found(std::string db, bool followed, int language = 1, bool any = false) {
+static std::string found(std::string db, bool followed, const char* theme = kOne, int language = 1, bool any = false) {
     std::vector<uint8_t> work(kHomeDbWork);
     HomeFile f = {readString, &db};
     uint16_t name[128];
     memset(&g_last, 0xEE, sizeof(g_last));
-    const int n = settings::homeBoxFind(f, followed, language, any, work.data(), &g_last, name, 128);
+    const int n = settings::homeBoxFind(f, followed, theme, language, any, work.data(), &g_last, name, 128);
     if (n < 0) return "refused";
     std::string s = std::to_string(n) + ": " + (g_last.there ? g_last.line : "gone") + " | " + (g_last.package.path[0] ? g_last.package.path : "none") +
                     " " + g_last.packageLine + ", ";
@@ -375,7 +391,7 @@ static bool packages(const std::string& wave, const std::string& photo, const st
     put(kSmall, "package");
     ok = ok && found(theme, false) == is + line + ", One" && !settings::homeBoxSame(g_last, without);
     const HomeBox with = g_last;
-    ok = ok && found(theme, false, 4) == is + line + ", One" && settings::homeBoxSame(g_last, with);  // another language, the same pictures
+    ok = ok && found(theme, false, kOne, 4) == is + line + ", One" && settings::homeBoxSame(g_last, with);  // another language, the same pictures
     put(kSmall, "package, another");
     found(theme, false);
     ok = ok && !settings::homeBoxSame(g_last, with);
@@ -384,9 +400,11 @@ static bool packages(const std::string& wave, const std::string& photo, const st
     ok = ok && !settings::homeBoxSame(g_last, with);
     g_files.erase(kTheme);  // the picture's own file has gone
     ok = ok && found(theme, false) == "0: gone | " + line + ", One";
-    ok = ok && found(wave, false) == "0: 1 wave 0 | none , " && found(photo, false).find(" | none , ") != std::string::npos;
+    // The Vita's own theme: neither. The theme's, whatever is on the home screen with it.
+    ok = ok && found(wave, false, kVitas) == "0: 1 wave 0 | none , " && found(photo, false, kVitas).find(" | none , ") != std::string::npos;
+    ok = ok && found(theme, false, "") == "0: gone | none , " && found(theme, false, "ux0:customtheme/Gone") == "0: gone | none , ";
     put(HOME_PICTURE_FROM, "1 wave 31");  // the page SceShell follows is another, a wave
-    ok = ok && found(theme, true) == "1: 1 wave 31 | none , ";
+    ok = ok && found(theme, true) == "1: 1 wave 31 | " + line + ", One";
     return ok && found("not a database", false) == "refused";
 }
 
@@ -398,17 +416,17 @@ int main(int argc, char** argv) {
 
     want(box(wave, NULL) == "0: wave 0, no name", "Sony's standard theme: its wave, no theme's name");
     want(box(photo, NULL) == std::string("0: ") + kPhoto + ", no name", "the standard theme with a photo on the page: the photo, no theme's name");
-    want(box(theme, NULL) == std::string("0: ") + kTheme + ", One", "a theme: its picture and its name");
+    want(box(theme, NULL, kOne) == std::string("0: ") + kTheme + ", One", "a theme: its picture and its name");
     want(box(wave, "1 wave 5") == "1, the file: wave 5, no name" &&
              box(wave, (std::string("2 ") + kPhoto + " 960x512 5 bytes").c_str()) == std::string("2, the file: ") + kPhoto + ", no name",
          "in use: the page SceShell follows");
     want(box(wave, (std::string("2 ") + kTheme + " 960x512 5 bytes").c_str()) == "0: wave 0, no name" &&
-             box(theme, "1 wave 0") == std::string("0: ") + kTheme + ", One" && box(wave, "1 wave 50") == "0: wave 0, no name" &&
+             box(theme, "1 wave 0", kOne) == std::string("0: ") + kTheme + ", One" && box(wave, "1 wave 50") == "0: wave 0, no name" &&
              box(wave, "") == "0: wave 0, no name" && box(wave, "1 no picture") == "0: wave 0, no name",
          "in use, but from the theme before, or damaged: the first page");
     want(box("not a database", NULL) == "refused", "app.db being written: refused");
 
-    want(packages(wave, photo, theme), "a theme's small picture: found with its page, told apart when either file is another, none for a wave or a photo");
+    want(packages(wave, photo, theme), "a theme's small picture: found with its page, told apart when either file is another, none with the Vita's own theme");
     want(boxes(), "the settings page's own small picture: kept, read again, never another's or half of one");
 
     // Settings stopped at each of its steps, for good or until later; and with
@@ -455,13 +473,60 @@ int main(int argc, char** argv) {
             for (int n = 1 + rand() % (i % 3 ? 3 : 12); n > 0; n--) (&p == &a ? x : y) = p.next();
         }
         hold(together());
-        Program again(shellRuns);
-        again.all();
-        hold(right());
-        hold(!g_blocks && g_open.empty());
-        hold(!g_files.count(HOME_PICTURE_FILE ".new") && !g_files.count(HOME_PICTURE_FILE ".settings.new"));
+        for (int back = 0; back < 3; back++) {  // then to other pages, those kept from before too
+            Program again(shellRuns);
+            again.all();
+            hold(right() && together());
+            hold(!g_blocks && g_open.empty());
+            hold(!g_files.count(HOME_PICTURE_FILE ".new") && !g_files.count(HOME_PICTURE_FILE ".settings.new") && !g_files.count(HOME_KEPT ".new"));
+            g_shellPage = rand() % 3;
+        }
     }
     want(!wrong, "both at once");
+
+    // SceShell stopped (the Vita off) at every step of going back to one it keeps.
+    int makes = 0;
+    for (int ways = 0; ways < 8; ways++)
+        for (int at = 0, more = 1; more; at++) {
+            start(0, ways);
+            for (int page : {0, 1, 2, 0}) g_shellPage = page, shellRuns();
+            hold(right() && together());
+            g_shellPage = 1;
+            g_makes = 0;
+            {
+                Program p(shellRuns);
+                for (int i = 0; i < at && more; i++) more = p.next();
+            }
+            g_open.clear();
+            if (!more) makes += g_makes;  // it was a rename
+            hold(together());
+            for (int page : {1, 2, 0}) g_shellPage = page, shellRuns(), hold(right() && together());
+        }
+    want(!wrong && !makes, "one from before: there again without being made, and stopped at every step");
+
+    // A Store theme's picture, copied again each time that theme is put on: the same one is known
+    // again whatever its date, another under its name isn't.
+    static const char kStore[] = "ur0:shell/theme/abcdefghijklmnopqrst.png";  // (as long as kPhoto)
+    static_assert(sizeof(kStore) == sizeof(kPhoto), "in its place in app.db");
+    g_pages[2] = kStore;
+    for (size_t at; (at = g_db.find(kPhoto)) != std::string::npos;) g_db.replace(at, sizeof(kStore) - 1, kStore);
+    makes = 0;
+    for (int day = 1; day < 9; day++) {
+        if (day == 1) start(0, 0);
+        put(kStore, std::string(3000, 'a') + (day < 5 ? "one" : "two"));
+        g_files[kStore]->day = day;
+        g_makes = 0;
+        g_shellPage = 2;
+        shellRuns();
+        hold(right() && together());
+        makes += g_makes != (day == 1 || day == 5);
+        g_shellPage = 0;
+        shellRuns();
+        hold(right() && together());
+    }
+    want(!wrong && !makes, "a Store theme put on again: its picture there without being made, another's made");
+    g_pages[2] = kPhoto;
+    g_db = wave;
 
     // Settings alone, as a choice is set: the shell then has nothing to make.
     start(1, 0);

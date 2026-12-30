@@ -40,9 +40,13 @@
 
 #include <paf.h>
 
+#include "fill_parts.h"
+#include "finger.h"
+#include "mode_icons.h"
 #include "notify_panel.h"
 #include "panel_slots.h"
 #include "paf_call.h"
+#include "theme_colours.h"
 #include "peel.h"
 #include "settings.h"
 
@@ -151,6 +155,8 @@ NfFn g_nf[] = {
     {"ListView::InsertCell", 0x073F8C68, 0x82515E71, 0},
     {"ListView::DeleteCell", 0x073F8C68, 0xCBA27AAC, 0},
     {"TextObj::SetStyleAttribute (v4)", 0xA070D6A7, 0xC67B9EFB, 0},
+    {"TextObj::SetStyleAttribute (bool)", 0xA070D6A7, 0x2C21F568, 0},
+    {"Plugin::PageRoot", 0x4D9A9DD0, 0x16A302B9, 0},
     {"DateTime::ParseSQLiteDateTime", 0x3D643CE8, 0x900114B8, 0},
     {"DateTime::ConvertDateTimeToRtcTick", 0x3D643CE8, 0x08943D3E, 0},
     {"rtc::GetCurrentNetworkTick", 0x3D643CE8, 0x6DB38377, 0},
@@ -169,7 +175,7 @@ enum {
     NF_SET_COLOR, NF_SET_SCALE, NF_SET_ROT, NF_BEHIND, NF_CELL_NUM, NF_LIST_ITEM,
     NF_CELL_SIZE_GET, NF_CELL_SIZE_DEFAULT, NF_LIST_LAYOUT, NF_VIEW_MARGIN, NF_VIEW_FOCUS, NF_VIEW_TARGET, NF_MOVE_FOCUS, NF_DEFAULT_BARS, NF_HBAR, NF_BAR_MARGIN,
     NF_SCALE_MODE, NF_TOBJ_TYPE, NF_TOBJ_V2, NF_TOBJ_BOOL, NF_TOBJ_BOUNDS, NF_TOBJ_LENGTH, NF_TOBJ_LINES,
-    NF_INSERT_CELL, NF_DELETE_CELL, NF_TOBJ_COLOR, NF_PARSE_TIME, NF_TO_TICK, NF_NOW, NF_ENVIRONMENT,
+    NF_INSERT_CELL, NF_DELETE_CELL, NF_TOBJ_COLOR, NF_TOBJ_FLAG, NF_PAGE_ROOT, NF_PARSE_TIME, NF_TO_TICK, NF_NOW, NF_ENVIRONMENT,
     NF_BLOCK_SYNC, NF_UNBLOCK_SYNC, NF_NEW, NF_TIMER_END, NF_TIMER_INIT, NF_HOLD_BAR, NF_FREE_BAR, NF_ALPHA, NF_COUNT
 };
 
@@ -227,6 +233,8 @@ typedef int (*TObjV2Fn)(void* textObj, int attr, const float* v2);
 typedef int (*TObjBoolFn)(void* textObj, int attr, bool on);
 typedef int (*TObjBoundsFn)(void* textObj, float* v2);
 typedef int (*TObjCountFn)(void* textObj, uint32_t*);
+typedef int (*TObjFlagFn)(void* textObj, int attr, uint32_t from, uint32_t count, bool on);
+typedef paf::ui::Widget* (*PageRootFn)(const paf::Plugin*, const paf::IDParam&);
 typedef int (*TObjColorFn)(void* textObj, int attr, uint32_t from, uint32_t count, const float* v4);
 typedef void (*CellsFn)(paf::ui::Widget*, int segment, int at, uint32_t count);
 typedef void (*ParseTimeFn)(void* dateTime, const char*);
@@ -335,7 +343,7 @@ bool g_hooked;  // the hooks in and the cap raised
 // This start screen's (valid while g_ready).
 bool g_ready;
 uint32_t g_obj;
-paf::ui::Widget *g_frame, *g_list, *g_fill[2];
+paf::ui::Widget *g_frame, *g_list, *g_fill[kFillParts];
 float g_cellH = 70, g_cellW;  // a row's pitch (kRowPitch) and width
 int g_layout;  // the clock: 0 bottom left, 1 top left, 2 bottom right
 uint32_t g_listFlags;  // the list's event bits as Sony left them
@@ -347,6 +355,7 @@ float g_baseFocus;  // the list's view focus (y) with the list at its top: half 
 // at each start screen: Sony's rows take them, and so does the music panel.
 bool g_themed;
 float g_tBorder[4], g_tBg[4], g_tFont[4];
+uint8_t g_tGlow[4];
 
 // Rows are walked again a few ticks after Sony makes one (the words come
 // later): ticks since the last row was made, -1 when done.
@@ -393,7 +402,8 @@ void giveBack(const char* why) {
 // glass is Sony's frame itself, and as in Sony's own start-screen list each
 // notification is a panel of its own:
 // all the same height, from the frame's 2 px border to Sony's 2 px line under
-// it, which is the border two of them share and meets the frame on both sides.
+// it, which is the border two of them share and meets the frame on both sides. There is
+// no background under that line, as there is none under the frame: both are the outline's.
 // Each is 68 high (a pitch of 70), no line after the last: the glass is 72 for
 // 1, 142 for 2, 212 for 3 and more, from the 4th scrolling by whole rows;
 // top-anchored in its slot, nothing with no rows. The icon and the words stay
@@ -434,7 +444,7 @@ struct Mover {
 };
 Mover g_musicMove, g_notifyMove;
 paf::ui::Widget* g_group;     // Sony's notification group
-paf::ui::Widget* g_offGroup;  // it, hidden (off in Settings)
+paf::ui::Widget *g_offGroup, *g_offFrame;  // it and what is in it, hidden (off in Settings)
 
 // Sizes and places are set only when they differ: Sony's layouter, wrapped
 // by sizeFrameHook, runs on the list's layout passes (cells made as they
@@ -460,17 +470,32 @@ void scaleOrHideIf(paf::ui::Widget* w, float k) {
     if (!near(w->GetMetaAlpha(), alpha)) ((AlphaFn)g_nf[NF_ALPHA].fn)(w, alpha, NULL, 0x10003 /* ANIM_META_ALPHA */, 0, 0.0f, NULL, NULL);
 }
 
+float rowsScrolled();
+// The rows' lines as they are now, from the list's top, then the background round them
+// (fill_parts.h): g_fill[0] is the first part, [1] the last, [2] one between.
 void dressFill() {
     if (!g_fillOn) return;
     const float frameH = static_cast<const WAccess*>(g_frame)->size()[1];  // as it is now: it may be growing
-    const float w = g_rows ? g_frameW - 4 : 0, h = g_rows ? (frameH - 4) / 2 : 0;
-    for (int i = 0; i < 2; i++) {
-        if (!g_fill[i]) continue;
-        setSizeIf(g_fill[i], w, h);
-        // From the frame's origin, its top centre, y up: round the frame's middle.
-        // (Placed round the origin itself, it sat half a panel too high: seen on
-        // the Vita, 26 Dec 2026, 19:31.)
-        setPosIf(g_fill[i], 0, -frameH / 2 + (i ? -h / 2 : h / 2));
+    const float w = g_rows ? g_frameW - 2 * kBorder : 0, h = g_rows ? frameH - 2 * kBorder : 0;
+    float lines[8];
+    int count = 0;
+    const float scrolled = g_rows > 1 ? rowsScrolled() : 0;
+    for (int i = 0; i + 1 < g_rows && i < 64 && count < 8; i++) {
+        const uint32_t row = (uint32_t)((ListItemFn)g_nf[NF_LIST_ITEM].fn)(g_list, 0, i);
+        if (!looksLikeWidget(row)) continue;  // not made (out of view)
+        // (A row's own place is its middle, from the first one's top.)
+        const float line = -((const WAccess*)row)->pos()[1] - kRowPitch / 2 - scrolled + kRowBgH;
+        if (line > 0 && line < h) lines[count++] = line;
+    }
+    FillPart parts[kFillParts];
+    const int n = fillParts(lines, count, h, parts);
+    for (int i = 0; i < kFillParts; i++) {
+        const int p = i == 0 ? 0 : i == 1 ? n - 1 : n == kFillParts ? 1 : -1;
+        const float high = p < 0 ? 0 : parts[p].high;
+        setSizeIf(g_fill[i], high > 0 ? w : 0, high);
+        // From the frame's origin, its top centre, y up. (Placed round the origin itself, it
+        // sat half a panel too high: seen on the Vita, 26 Dec 2026, 19:31.)
+        if (p >= 0) setPosIf(g_fill[i], 0, -kBorder - parts[p].top - high / 2);
     }
 }
 
@@ -611,9 +636,13 @@ void holdBar(bool on) {
     if (on != g_barHeld) ((SyncFn)g_nf[on ? NF_HOLD_BAR : NF_FREE_BAR].fn)(g_list);
     g_barHeld = on;
 }
-bool barShown() {
+uint32_t scrollBar() {  // 0 without one
     const uint32_t l = (uint32_t)g_list, bar = *(const uint32_t*)(l + 0x298);
-    return looksLikeWidget(bar) && (*(const uint8_t*)(bar + 0x196) & 0x80);
+    return looksLikeWidget(bar) ? bar : 0;
+}
+bool barShown() {
+    const uint32_t bar = scrollBar();
+    return bar && (*(const uint8_t*)(bar + 0x196) & 0x80);
 }
 // Every tick, after slideToTop.
 void keepBar() {
@@ -689,10 +718,19 @@ void linesInCorners(float scrolled) {
     }
 }
 
+// Ticks left in which the log's lines wait (logHold): rows just came or went, or the
+// list moved or was touched, within the last second.
+const int kBusyTicks = 60;
+int g_busyTicks;
+
+bool rowBgSpare();
 void placeRows() {
     const float scrolled = g_rows ? rowsScrolled() : 0;
     g_listMoving = !near(scrolled, g_placedAt);
-    if (g_listMoving || g_rowsNew) linesInCorners(scrolled);
+    if (g_listMoving || g_rowsNew || g_busyTicks > 0) {
+        linesInCorners(scrolled);
+        dressFill();
+    }
     g_placedAt = scrolled;
     const int first = firstInPlace(scrolled);
     cutAtEdges(first < 0);
@@ -706,7 +744,7 @@ void placeRows() {
         const bool in = first < 0 || (i >= first && i < first + kRowsShown);
         paf::ui::Widget* drawer = findChild(row, kRowDrawerId);
         if (drawer) scaleOrHideIf(drawer, in ? kRowScale : 0);
-        paf::ui::Widget* bg = g_fillOn ? NULL : findChild(row, kRowBgId);
+        paf::ui::Widget* bg = rowBgSpare() ? NULL : findChild(row, kRowBgId);
         if (bg) scaleOrHideIf(bg, in ? 1 : 0);
         // The line under it: none after the last row, nor after the last one shown.
         paf::ui::Widget* line = findChild(row, kRowLineId);
@@ -714,10 +752,6 @@ void placeRows() {
     }
 }
 
-// Ticks left in which the log's lines wait (logHold): rows just came or went, or the
-// list moved or was touched, within the last second.
-const int kBusyTicks = 60;
-int g_busyTicks;
 
 int g_restRows;  // the rows there were when the list was last sized
 // After Sony's sizing: our frame and list for the rows there are.
@@ -789,6 +823,7 @@ void layout(bool notifs, bool music) {
 // again, and the home panel's {8, 8, 9, 0} (0x1717DA), nearer the side. Here only taps are read.
 bool g_moved;
 int g_startX, g_startY;
+SceInt64 g_landedAt;  // when
 SceInt64 g_tapBlockUntil;
 // The app a tap opens once the start screen has unlocked (see tapRow).
 char g_tapTitle[32], g_tapArg[2048];
@@ -808,6 +843,10 @@ void giveScrollBar() {
     typedef void (*MarginFn)(paf::ui::Widget*, const float*);
     ((BarsFn)g_nf[NF_DEFAULT_BARS].fn)(g_list);
     ((BarFn)g_nf[NF_HBAR].fn)(g_list, NULL);
+    // In a theme's words' colour, as the music panel's bar: PAF gives it to its slider as well
+    // (0x123086 in libpaf), and shows and hides the bar by its alpha alone (0x11748E).
+    const uint32_t bar = scrollBar();
+    if (g_themed && bar) setColor((paf::ui::Widget*)bar, g_tFont);
     // The view margin (trimRows) counts in the bar's own too: 2 px given back at its end.
     // From the content's side 6, the home panel's 9 at the rows' 64 / 90 (at 9 it stood 1 px from
     // the times), and 8 from its ends: the list is 6 past the content all round.
@@ -819,42 +858,54 @@ void tapRow();
 void warmOutput();
 int rowUnder(int y);
 uint32_t rowAt(uint32_t i);
-void lightRow(uint32_t row);
+void lightRow(uint32_t row, bool tapped);
 void pressRow(int y);
 int pressedRow();
+
+FingerWatch g_finger;
+// How far a finger goes before it is no tap any more: 2.3 mm in PAF (0x147BEC in libpaf). A
+// list with more than fits takes it sooner when it goes up or down, 1.27 mm (0x11B552).
+const int kTapSlip = 20, kListTakes = 11;
 
 void driveList() {
     SceTouchData t;
     sceClibMemset(&t, 0, sizeof(t));
-    const bool down = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &t, 1) >= 0 && t.reportNum > 0;
-    const int x = down ? t.report[0].x / 2 : 0, y = down ? t.report[0].y / 2 : 0;  // the panel is 1920 x 1088
+    const int fingers = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &t, 1) >= 0 ? (int)t.reportNum : 0;
+    const Finger f = g_finger.look(t.report, fingers, g_tracking);
+    bool tapped = false;
     if (g_tracking && !g_moved && sonyScreenOver(g_list)) g_moved = true;  // one came up under the finger: it has it
     // The list takes a drag only when there are more rows than fit, so with
     // everything showing it stays still; its bar, too, is
     // shown by PAF only then. Changed only between touches.
-    if (!down) {
+    if (!f.down) {
         const uint32_t events = rowsFit() ? g_listFlags & ~0x40u : g_listFlags | 0x40;
         uint32_t& now = *(uint32_t*)((uint32_t)g_list + 8);
         if ((now ^ events) & 0x40) now = (now & ~0x40u) | (events & 0x40);
-    }
-    if (!down) {
-        if (g_tracking && !g_moved) tapRow();
+        tapped = g_tracking && !g_moved;
+        if (tapped) tapRow();
         g_tracking = g_touching = false;
-    } else if (!g_touching) {  // landed: only a finger landing on the list is ours
+    } else if (f.landed) {  // only a finger landing on the list is ours
+        // (One that lifted as this one came down, between two looks: its tap first.)
+        tapped = g_tracking && !g_moved;
+        if (tapped) tapRow();
         g_touching = true;
-        g_tracking = g_rows > 0 && x >= g_frameLeft && x < g_frameLeft + g_frameW && y >= g_frameTop &&
-                     y < g_frameTop + g_frameH && !sonyScreenOver(g_list);
+        g_tracking = g_rows > 0 && f.x >= g_frameLeft && f.x < g_frameLeft + g_frameW && f.y >= g_frameTop &&
+                     f.y < g_frameTop + g_frameH && !sonyScreenOver(g_list);
         if (g_tracking) warmOutput();
-        g_moved = false;
-        g_startX = x;
-        g_startY = y;
-        pressRow(g_tracking ? y : -1);
+        g_moved = g_tracking && g_listMoving;  // it only stops a list on the move, as PAF's do (0x11A8E2)
+        g_landedAt = sceKernelGetProcessTimeWide();
+        g_startX = f.x;
+        g_startY = f.y;
+        pressRow(g_tracking && !g_moved ? f.y : -1);
     } else if (g_tracking) {
-        const int dx = x - g_startX, dy = y - g_startY;
-        if (dx * dx + dy * dy > 20 * 20) g_moved = true;
+        const int dx = f.x - g_startX, dy = f.y - g_startY;
+        // Held half a second it is no tap any more, as on the home panel's rows (0x174FFC).
+        if (dx * dx + dy * dy > kTapSlip * kTapSlip || (!rowsFit() && dy * dy > kListTakes * kListTakes) ||
+            sceKernelGetProcessTimeWide() - g_landedAt > 500000)
+            g_moved = true;
     }
-    const int under = down && g_tracking && !g_moved ? pressedRow() : -1;
-    lightRow(under < 0 ? 0 : rowAt((uint32_t)under));
+    const int under = f.down && g_tracking && !g_moved ? pressedRow() : -1;
+    lightRow(under < 0 ? 0 : rowAt((uint32_t)under), tapped);
 }
 
 // ── Which event each row shows ──────────────────────────────────────────────
@@ -918,11 +969,12 @@ uint32_t listEvent(uint32_t row) {
     const uint32_t ev = ((const uint32_t*)data)[row * 2];
     return looksLikePointer(ev) ? ev : 0;
 }
+bool rowOff(uint32_t ev);
 void pressRow(int y) {
     const int row = y < 0 ? -1 : rowUnder(y);
     const uint32_t ev = row < 0 ? 0 : listEvent((uint32_t)row);
     sceClibMemset(&g_pressed, 0, sizeof(g_pressed));
-    if (ev) g_pressed = eventOf(ev);
+    if (ev && !rowOff(ev)) g_pressed = eventOf(ev);
 }
 int pressedRow() {  // -1: none, or it has gone
     if (!g_pressed.id[0] && !g_pressed.id[1]) return -1;
@@ -989,6 +1041,7 @@ void showTime(uint32_t item, uint32_t drawer, bool again) {
     void* time = drawObj((paf::ui::Widget*)drawer, 2);
     if (!time) return;
     setObjPos(time, kTimeX, y);
+    ((TObjFlagFn)g_nf[NF_TOBJ_FLAG].fn)(time, 12 /* shadow */, 0, 0, true);  // as the start screen's words have (0x17CF64)
     if (g_themed) ((TObjColorFn)g_nf[NF_TOBJ_COLOR].fn)(time, 2, 0, 0, g_tFont);
 }
 
@@ -1066,31 +1119,89 @@ void fillDone() {
 
 // ── A row under the finger ──────────────────────────────────────────────────
 // Lit from the moment it is touched until the finger lifts or drags, as the home
-// screen's rows are (their button's glow): here with Sony's own start screen row
-// background, white at 12%, over the theme's when it has one.
+// screen's rows are: the light of their button (indicator_plugin's style 0xA04D2130), in
+// the words' colour as every button of ours, coming and going as PAF's buttons' does
+// (0x810E150E in libpaf): there in 100 ms, gone in 400, and after a tap gone in 600.
+// It is on the row's own background plane, which has nothing else to do while the glass
+// (or nothing, as a theme says) is under the list; 4 in from the row's edges. In the panel's
+// round corners it is round too: that list has a picture for its top row (no code of 3.65's
+// gives it), and the bottom row's is that one upside down (glow_shapes.h).
 uint32_t g_litRow;
-void lightRow(uint32_t row) {
-    if (row == g_litRow) return;
-    const uint32_t n = ((CellNumFn)g_nf[NF_CELL_NUM].fn)(g_list, 0);
-    for (uint32_t i = 0; i < n && i < 64; i++) {
-        const uint32_t r = rowAt(i);
-        if (!r || (r != row && r != g_litRow)) continue;
-        paf::ui::Widget* bg = findChild((paf::ui::Widget*)r, kRowBgId);
-        if (!bg) continue;
-        const bool lit = r == row;
-        if (g_fillOn) {
-            const float white[4] = {1, 1, 1, 0.12f};
-            if (g_themed) setColor(bg, white);  // (Sony gave it the theme's)
-            scaleOrHideIf(bg, lit ? 1 : 0);
-            continue;
+uint32_t g_fadeRow, g_flashRow;     // the one whose light is going, and one tapped, lit to the full first
+SceInt64 g_fadeUntil, g_flashAt;
+paf::graph::Surface* g_rowGlow[4];  // a middle, a top, a bottom and a lone row's, kept once found
+const uint32_t kRowGlow[2] = {0xA753C6D6, 0xFDE42E83};  // indicator_plugin: tex_list_glow, tex_list_top_glow
+const float kLightIn = 4;
+bool rowBgSpare() { return g_fillOn || (g_themed && !(g_tBg[3] > 0)); }
+
+void lightTo(paf::ui::Widget* bg, float alpha, float ms, int curve) {
+    const AlphaFn set = (AlphaFn)g_nf[NF_ALPHA].fn;
+    set(bg, bg->GetMetaAlpha(), NULL, 0x10003 /* ANIM_META_ALPHA */, 0, 0.0f, NULL, NULL);  // the fade before it ends here
+    set(bg, alpha, ms > 0 ? newTimer(ms, curve, NULL) : NULL, 0x10003, 0, 0.0f, NULL, NULL);
+}
+bool dressLight(paf::ui::Widget* bg, uint32_t row) {
+    paf::Plugin* const home = g_rowGlow[0] ? NULL : ((PluginFindFn)g_nf[NF_FIND].fn)("indicator_plugin");
+    if (home) {
+        for (int i = 0; i < 2; i++) {
+            HashID id;
+            sceClibMemset(&id, 0, sizeof(id));
+            id.hash = kRowGlow[i];
+            TexRef ref(NULL);
+            ((GetTextureFn)g_nf[NF_TEXTURE].fn)(&ref.ptr, home, *(const paf::IDParam*)&id);
+            g_rowGlow[i] = ref.ptr.get();
         }
-        if (!g_themed) continue;
-        const float w = lit ? 0.12f : 0, a = g_tBg[3] * (1 - w) + w;
-        float c[4] = {g_tBg[0], g_tBg[1], g_tBg[2], a};
-        for (int k = 0; k < 3 && a > 0; k++) c[k] = (g_tBg[k] * g_tBg[3] * (1 - w) + w) / a;
-        setColor(bg, c);
+        const bool round = g_rowGlow[0] && g_rowGlow[1] && roundGlows(g_rowGlow[1], g_rowGlow[0], g_rowGlow + 2);
+        for (int i = 1; i < 4 && !round; i++) g_rowGlow[i] = g_rowGlow[0];
+        logLine("notifications: a pressed one's light: %s", !g_rowGlow[0] ? "not found, none" : round ? "the home screen list's" : "the home screen list's, square");
     }
+    // Which it is among the three shown.
+    const int first = firstInPlace(rowsScrolled()), last = g_rows - 1 < first + kRowsShown - 1 ? g_rows - 1 : first + kRowsShown - 1;
+    const int shape = first < 0 ? 0 : (rowAt((uint32_t)first) == row ? 1 : 0) | (rowAt((uint32_t)last) == row ? 2 : 0);
+    paf::graph::DrawObj* const obj = g_rowGlow[shape] ? bg->GetDrawObj(0) : NULL;
+    if (!obj) return false;
+    bg->SetTexture(*(const paf::intrusive_ptr<paf::graph::Surface>*)&g_rowGlow[shape]);  // one pointer in memory: the plane adds a reference of its own
+    const float white[4] = {1, 1, 1, 1};
+    lightHow(obj, g_themed ? g_tFont : white);
+    setColor(bg, g_themed ? g_tFont : white);
+    setSizeIf(bg, g_cellW - 2 * kLightIn, kRowBgH - 2 * kLightIn);
+    setPosIf(bg, 0, -kLightIn);
+    setScaleIf(bg, 1);
+    return true;
+}
+paf::ui::Widget* spareBg(uint32_t row) {
+    const uint32_t n = row && rowBgSpare() ? ((CellNumFn)g_nf[NF_CELL_NUM].fn)(g_list, 0) : 0;
+    for (uint32_t i = 0; i < n && i < 64; i++)
+        if (rowAt(i) == row) return findChild((paf::ui::Widget*)row, kRowBgId);
+    return NULL;  // it has gone
+}
+// tapped: the finger that had one lit has just tapped it.
+void lightRow(uint32_t row, bool tapped) {
+    const SceInt64 now = sceKernelGetProcessTimeWide();
+    if (g_flashRow && now - g_flashAt >= 50000) {
+        if (paf::ui::Widget* bg = spareBg(g_flashRow)) lightTo(bg, 0, 600, 7);
+        g_flashRow = 0;
+    }
+    if (row == g_litRow) return;
+    if (paf::ui::Widget* bg = spareBg(g_litRow)) {
+        g_fadeRow = g_litRow;
+        g_fadeUntil = now + (tapped ? 650000 : 400000);
+        if (tapped) {
+            g_flashRow = g_litRow;
+            g_flashAt = now;
+        }
+        lightTo(bg, tapped ? 1 : 0, tapped ? 50 : 400, 0x15);
+    }
+    if (g_flashRow == row) g_flashRow = 0;
+    if (g_fadeRow == row) g_fadeRow = 0;
+    paf::ui::Widget* const bg = spareBg(row);
+    if (bg && dressLight(bg, row)) lightTo(bg, 1, 100, 0x15);
     g_litRow = row;
+}
+// A row made or laid out again: its light as it is now.
+void keepLight(paf::ui::Widget* bg, uint32_t row) {
+    if (row == g_litRow && dressLight(bg, row)) return lightTo(bg, 1, 0, 0);
+    if (row == g_fadeRow && sceKernelGetProcessTimeWide() < g_fadeUntil) return;
+    scaleOrHideIf(bg, 0);
 }
 
 // ── A tap on a row ──────────────────────────────────────────────────────────
@@ -1147,13 +1258,18 @@ bool tapOpens(uint32_t action) { return action == 1 || action == 2 || action == 
 // The types a download's, an installation's or an update's row gives download_plugin.
 bool tapDownload(uint32_t action) { return (action >= 3 && action <= 6) || action == 9 || action == 10; }
 // The action a tap on an event's row does there, 0 for none. The rows of downloads and
-// updates (an event type under 0x100, but 0x40 to 0x4F and 0x80 to 0x8F, copies) are a
-// class of their own with its own tap (0x179668 on 3.65, the same code on every firmware):
-// nothing while one is under way.
+// updates (an event type under 0x100, but 0x40 to 0x4F and 0x80 to 0x8F, an app's own
+// progress) are a class of their own with its own tap (0x179668 on 3.65, the same code on
+// every firmware). While one is under way or has stopped, its row can't be pressed at all.
+bool rowOff(uint32_t ev) {
+    const uint32_t t = ((const uint32_t*)ev)[0x20 / 4];
+    if (t > 0xFF || (t & 0xF0) == 0x40 || (t & 0xF0) == 0x80) return false;
+    return t != 7 && t != 8 && !(t >= 0x50 && t <= 0x52);
+}
 uint32_t tapAction(uint32_t ev) {
     const uint32_t t = ((const uint32_t*)ev)[0x20 / 4], action = ((const uint32_t*)ev)[0x28 / 4];
+    if (rowOff(ev)) return 0;
     if (t > 0xFF || (t & 0xF0) == 0x40 || (t & 0xF0) == 0x80) return tapOpens(action) ? action : 0;
-    if (t != 7 && t != 8 && !(t >= 0x50 && t <= 0x52)) return 0;
     if (tapDownload(action)) return action;
     return t != 8 && t != 0x52 && tapOpens(action) ? action : 0;
 }
@@ -1690,25 +1806,22 @@ void lookForWords() {
 }
 
 // A row to the cell's width: Sony's line (made 694 wide) to the cell, its
-// background to the row's content (clear of the frame's round corners), hidden
-// while the glass is under the list; its icon and words where the home panel
+// background to the row's content (clear of the frame's round corners), or hidden
+// but for a finger's light while it isn't needed (keepLight); its icon and words where the home panel
 // puts them, scaled.
 void adjustRow(paf::ui::Widget* row) {
     paf::ui::Widget* bg = findChild(row, kRowBgId);
     paf::ui::Widget* line = findChild(row, kRowLineId);
     // (Their layout puts them from the row's top, as Sony's 1 and 75 down: here 2 and 68.)
-    if (bg) {
+    if (bg && rowBgSpare()) {
+        keepLight(bg, (uint32_t)row);
+    } else if (bg) {
         setSizeIf(bg, kContentW, kContentH);
         setPosIf(bg, 0, -kContentDown);
-        if (g_fillOn) scaleOrHideIf(bg, (uint32_t)row == g_litRow ? 1 : 0);  // (a finger may be on it)
     }
-    if (line) {
+    if (line) {  // (in the theme's border's colour already, by Sony's own code: none with a clear one)
         setSizeIf(line, g_cellW, kRowLineH);
         setPosIf(line, 0, -kRowBgH);
-        // A theme without a border colour has no line, only the gap between two rows'
-        // backgrounds, which the glass fills: Sony's own line there.
-        const float white[4] = {1, 1, 1, 0.24f};
-        if (g_fillOn && g_themed && !(g_tBorder[3] > 0)) setColor(line, white);
     }
     paf::ui::Widget* drawer = findChild(row, kRowDrawerId);
     if (!drawer) return;
@@ -1891,10 +2004,10 @@ SceUID hookAt(tai_hook_ref_t* ref, uint32_t off, const void* fn) {
     return taiHookFunctionOffsetForUser(ref, &args);
 }
 
-// The fill: two halves of the box (its bottom corners come out square in
-// PAF, see main.cpp's glass), quick menu divider planes opened into Sony's
-// frame and put behind its list, so they move, scale and fade with it.
-paf::ui::Widget* openFill() {
+// The fill: the box twice, the second turned round (its bottom corners come out square in
+// PAF, see main.cpp's glass), and a plain part between, with no picture. Quick menu divider
+// planes opened into Sony's frame and put behind its list, so they move, scale and fade with it.
+paf::ui::Widget* openFill(paf::graph::Surface* box) {
     paf::ui::Widget* parent = g_frame;
     int before = 0;
     for (paf::list<paf::ui::Widget*>::iterator it = parent->GetChildrenBegin(); it != parent->GetChildrenEnd(); ++it)
@@ -1923,7 +2036,7 @@ paf::ui::Widget* openFill() {
     const uint32_t obj = (uint32_t)((const PlaneAccess*)w)->obj();
     if (looksLikePointer(obj) && g_nf[NF_SCALE_MODE].fn)
         ((ScaleModeFn)g_nf[NF_SCALE_MODE].fn)((paf::graph::PlaneObj*)obj, 0, 0);
-    TexRef ref(g_fillTex);
+    TexRef ref(box);
     w->SetTexture(ref.ptr);
     const float dark[4] = {0, 0, 0, settingsGlass()};
     setColor(w, g_themed ? g_tBg : dark);  // as the music panel's
@@ -2005,7 +2118,7 @@ void notifyScreen(uint32_t lockObj, paf::ui::Widget*) {
     g_ready = false;
     g_tapPending = false;  // a new lock: an earlier tap's launch is over
     g_tapUnlock = NULL;
-    g_frame = g_list = g_fill[0] = g_fill[1] = g_group = g_offGroup = NULL;
+    g_frame = g_list = g_fill[0] = g_fill[1] = g_fill[2] = g_group = g_offGroup = g_offFrame = NULL;
     g_obj = 0;
     g_rows = 0;
     g_framedRows = g_loggedN = -1;
@@ -2019,7 +2132,7 @@ void notifyScreen(uint32_t lockObj, paf::ui::Widget*) {
     sceClibMemset(g_words, 0, sizeof(g_words));
     sceClibMemset(g_made, 0, sizeof(g_made));
     g_making = NULL;
-    g_litRow = 0;
+    g_litRow = g_fadeRow = g_flashRow = 0;
     g_timesAt = 0;
     g_screenAt = sceKernelGetProcessTimeWide();
     g_busyTicks = 0;
@@ -2041,6 +2154,7 @@ void notifyScreen(uint32_t lockObj, paf::ui::Widget*) {
             g_tBg[i] = b[i] / 255.0f;
             g_tBorder[i] = b[4 + i] / 255.0f;
             g_tFont[i] = b[8 + i] / 255.0f;
+            g_tGlow[i] = ((const uint8_t*)theme)[0x358 + i];  // its new notifications'
         }
         g_themed = true;
         logLine("look: theme %s background, background %02X%02X%02X%02X, border %02X%02X%02X%02X, text %02X%02X%02X%02X",
@@ -2050,6 +2164,7 @@ void notifyScreen(uint32_t lockObj, paf::ui::Widget*) {
                 theme ? "; the theme object wasn't readable" : "");
     }
     const bool found = findNf();  // (the music panel and the peel ask sonyScreenOver too)
+    if (found && !g_impose) g_impose = ((PluginFindFn)g_nf[NF_FIND].fn)("impose_plugin");
     if (!g_hooked && settingsNotifications()) return;  // Sony's own list (off in Settings hides that too)
     if (!found) return giveBack("PAF functions missing");
     if (!looksLikePointer(lockObj)) return giveBack("start screen object not found");
@@ -2059,6 +2174,7 @@ void notifyScreen(uint32_t lockObj, paf::ui::Widget*) {
     if (!settingsNotifications()) {  // off in Settings: none at all, Sony's list hidden with its group
         g_offGroup = (paf::ui::Widget*)group;
         setScale(g_offGroup, 0);
+        g_offFrame = findChild(g_offGroup, kFrameId);  // (its own fade is what the music panel follows)
         logLine("notifications: off in Settings");
         return;
     }
@@ -2089,7 +2205,6 @@ void notifyOpen(bool watched) {
     // alone it stopped short of it all round, and the two weren't the same size. None when the theme meant none.
     g_fillOn = false;
     if (!g_themed || g_tBg[3] > 0) {
-        if (!g_impose) g_impose = ((PluginFindFn)g_nf[NF_FIND].fn)("impose_plugin");
         paf::Plugin* power = ((PluginFindFn)g_nf[NF_FIND].fn)("power_manage_plugin");
         if (power && !g_fillTex) {
             HashID id;
@@ -2100,18 +2215,18 @@ void notifyOpen(bool watched) {
             g_fillTex = ref.ptr.get();
         }
         if (g_impose && g_fillTex) {
-            g_fill[0] = openFill();
-            g_fill[1] = g_fill[0] ? openFill() : NULL;
+            for (int i = 0; i < kFillParts && (!i || g_fill[i - 1]); i++) g_fill[i] = openFill(i < 2 ? g_fillTex : NULL);
         }
-        g_fillOn = g_fill[0] && g_fill[1];
+        g_fillOn = g_fill[kFillParts - 1] != NULL;
         if (g_fillOn && g_nf[NF_SET_ROT].fn) {
             const float rot[4] __attribute__((aligned(16))) = {0, 0, 3.14159265f, 0};  // the lower half turned round
             ((SetRotFn)g_nf[NF_SET_ROT].fn)(g_fill[1], rot, 0, NULL, 0x10006, 0, 0.0f, NULL, NULL);
         }
         if (!g_fillOn) {
-            for (int i = 0; i < 2; i++)
-                if (g_fill[i]) setSize(g_fill[i], 0, 0);
-            g_fill[0] = g_fill[1] = NULL;
+            for (paf::ui::Widget*& part : g_fill) {
+                if (part) setSize(part, 0, 0);
+                part = NULL;
+            }
         }
     }
     g_ready = true;
@@ -2128,6 +2243,16 @@ uint32_t sceneDepth(uint32_t widget) {
     return scene ? *(const uint32_t*)(scene + 0x284) << 8 | (255 - *(const uint8_t*)(scene + 0x18C)) : 0;
 }
 
+// "You cannot play any more today.", over all the screen and in front of the start screen
+// (0x14161E: its place 0x21, the start screen's 0x1B), but no modal widget as the rest are.
+bool playTimeUp() {
+    if (!g_impose) return false;
+    HashID id;
+    sceClibMemset(&id, 0, sizeof(id));
+    id.hash = 0x561E4D15;
+    return ((PageRootFn)g_nf[NF_PAGE_ROOT].fn)(g_impose, *(const paf::IDParam*)&id) != NULL;
+}
+
 // PAF's own rule for who gets a touch (libpaf 0x13D43A): while a modal widget is up, all
 // that lies behind it, or level with it, gets none. Every dialog of Sony's is one
 // (common_gui_dialog 0x5E98: an incoming call or invitation, an error, a removed memory
@@ -2140,6 +2265,7 @@ bool sonyScreenOver(paf::ui::Widget* ours) {
     void* const fw = ((FrameworkFn)g_nf[NF_FRAMEWORK].fn)();
     const uint32_t env = fw ? (uint32_t)((EnvironmentFn)g_nf[NF_ENVIRONMENT].fn)(fw) : 0;
     if (!env) return false;
+    if (playTimeUp()) return true;
     const uint32_t outside = *(const uint32_t*)(env + 0xEC), full = *(const uint32_t*)(env + 0xF0);
     if (!outside && !full) return false;
     const uint32_t *modal = *(const uint32_t* const*)(env + 0xFC), count = *(const uint32_t*)(env + 0x100);
@@ -2159,10 +2285,11 @@ void notifyTick(bool screenAlive, bool musicShown) {
         g_tapUnlock = NULL;  // it went before the tap's unlock: that tap is over
         if (g_tapPending && !stillLocked()) launchTapped();
         g_ready = false;
-        g_frame = g_list = g_fill[0] = g_fill[1] = g_group = g_offGroup = NULL;
+        g_frame = g_list = g_fill[0] = g_fill[1] = g_fill[2] = g_group = g_offGroup = g_offFrame = NULL;
         return;
     }
     if (g_offGroup) setScaleIf(g_offGroup, 0);  // whatever Sony does with it
+    if (g_offFrame) scaleOrHideIf(g_offFrame, 0);
     if (!g_ready) return;
     if (g_listMoving || g_touching) g_busyTicks = kBusyTicks;
     if (g_busyTicks > 0) g_busyTicks--;
@@ -2188,6 +2315,7 @@ float notifyFade() { return g_group ? g_group->GetMetaAlpha() : 1; }
 
 // ── The music panel's clicks ────────────────────────────────────────────────
 paf::ui::Widget* g_click;  // the button whose click is still to play
+int g_common;  // the common sound to play, 0 for none
 
 bool ownSound(paf::ui::Widget* button) {
     if (!button || !g_nf[NF_FRAMEWORK].fn || !g_nf[NF_SOUND].fn || !g_nf[NF_SOUND_OUT].fn || !g_nf[NF_WIDGET_SOUND].fn)
@@ -2201,12 +2329,25 @@ void clickSoon(paf::ui::Widget* button) {
 void clickLanded(paf::ui::Widget* button) {
     if (ownSound(button)) warmOutput();
 }
-void clickTick(bool screenAlive) {
-    if (!screenAlive) g_click = NULL;
-    if (!g_click || !outputWarm()) return;
-    playPress(g_click);
-    g_click = NULL;
+void* pafTimer(float ms, int curve) { return newTimer(ms, curve, NULL); }
+void commonSoon(int number) {
+    g_common = number;
+    warmOutput();
 }
+void clickTick(bool screenAlive) {
+    if (!screenAlive) {
+        g_click = NULL;
+        g_common = 0;
+    }
+    if ((!g_click && !g_common) || !outputWarm()) return;
+    if (g_click) playPress(g_click);
+    g_click = NULL;
+    void* fw;
+    if (g_common && soundOutput(&fw)) ((SoundFn)g_nf[NF_SOUND].fn)(fw, g_common, 1.0f, false);
+    g_common = 0;
+}
+
+const uint8_t* notifyThemeGlow() { return g_themed ? g_tGlow : NULL; }
 
 bool notifyThemeColours(float border[4], float bg[4], float font[4]) {
     if (!g_themed) return false;

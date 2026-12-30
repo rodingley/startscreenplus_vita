@@ -111,11 +111,11 @@ static int row(Bytes& db, int no, HomePage* pg) {
     free(work);
     return r;
 }
-static std::string titled(Bytes& db, const char* picture, int language, int room = 128) {
+static std::string titled(Bytes& db, const char* theme, int language, int room = 128) {
     uint8_t* work = (uint8_t*)malloc(kHomeDbWork);
     uint16_t* t = (uint16_t*)malloc(room * 2);
     HomeFile f = {fileRead, &db};
-    const int r = homeReadTitle(f, picture, language, work, t, room);
+    const int r = homeReadTitle(f, theme, language, work, t, room);
     std::string s = r < 0 ? "refused" : "";
     for (int i = 0; i < r; i++) s += t[i] < 128 ? (char)t[i] : '?';
     if (r >= 0 && (r >= room || t[r])) s = "no end";
@@ -177,14 +177,14 @@ static bool heads(const Bytes& o) {
     return !memcmp(&o[0], a, 16) && !memcmp(&o[1040 + 960 * 544], b, 16);
 }
 
-// The small picture of the theme a picture is from.
-static std::string packaged(const Bytes& db, const char* picture, int room = 512) {
+// A theme's small picture.
+static std::string packaged(const Bytes& db, const char* theme, int room = 512) {
     std::vector<uint8_t> work(kHomeDbWork);
     std::vector<char> to(room, '?');
     uint16_t title[128];
     Bytes in = db;
     HomeFile f = {fileRead, &in};
-    const int r = homeReadTitle(f, picture, 1, work.data(), title, 128, to.data(), room);
+    const int r = homeReadTitle(f, theme, 1, work.data(), title, 128, to.data(), room);
     return r < 0 ? "refused" : memchr(to.data(), 0, room) ? to.data() : "no end";
 }
 // That row's own bytes, changed: the first column after its folder.
@@ -430,36 +430,35 @@ int main(int argc, char** argv) {
     }
     printf("  %d damaged resource files (%d still read)\n", rounds * 20, small);
     want(!g_past, "package images, whole and damaged: none past its room");
-    // The name of the theme a picture is from (made-up themes in themes.db).
+    // A theme's name by its folder (made-up themes in themes.db).
     Bytes themes = load(dir + "/themes.db");
-    want(titled(themes, "ux0:customtheme/One/bg.png", 1) == "One" && titled(themes, "ux0:customtheme/One/a/b.png", 19) == "One",
+    want(titled(themes, "ux0:customtheme/One", 1) == "One" && titled(themes, "ux0:customtheme/One", 19) == "One",
          "a theme with one name: that, in every language");
-    want(titled(themes, "ux0:theme/ABCD00001-TWO/bg.png", 1) == "Two in English" && titled(themes, "ux0:theme/ABCD00001-TWO/bg.png", 4) == "Zwei" &&
-             titled(themes, "ux0:theme/ABCD00001-TWO/bg.png", 6) == "Two" && titled(themes, "ux0:theme/ABCD00001-TWO/bg.png", 19) == "Iki" &&
-             titled(themes, "ux0:theme/ABCD00001-TWO/bg.png", -1) == "Two" && titled(themes, "ux0:theme/ABCD00001-TWO/bg.png", 9000) == "Two",
+    want(titled(themes, "ux0:theme/ABCD00001-TWO", 1) == "Two in English" && titled(themes, "ux0:theme/ABCD00001-TWO", 4) == "Zwei" &&
+             titled(themes, "ux0:theme/ABCD00001-TWO", 6) == "Two" && titled(themes, "ux0:theme/ABCD00001-TWO", 19) == "Iki" &&
+             titled(themes, "ux0:theme/ABCD00001-TWO", -1) == "Two" && titled(themes, "ux0:theme/ABCD00001-TWO", 9000) == "Two",
          "a theme's name in the system language, or its own");
-    want(titled(themes, "ux0:customtheme/One more/bg.png", 1) == "One more" && titled(themes, "ux0:customtheme/One", 1).empty() &&
-             titled(themes, "ux0:customtheme/On/bg.png", 1).empty() && titled(themes, "ur0:user/00/photo.png", 1).empty() && titled(themes, "", 1).empty(),
-         "another theme's, a photo's, none: no name");
-    want(titled(themes, "ux0:customtheme/Long/bg.png", 1).size() == 127 && titled(themes, "ux0:customtheme/Long/bg.png", 1, 4) == "LLL" &&
-             titled(themes, "ux0:customtheme/None/bg.png", 1).empty() && titled(themes, "ux0:customtheme/Wide/bg.png", 3) == "Wide",
+    want(titled(themes, "ux0:customtheme/One more", 1) == "One more" && titled(themes, "ux0:customtheme/One/", 1).empty() &&
+             titled(themes, "ux0:customtheme/On", 1).empty() && titled(themes, "ur0:user/00/photo.png", 1).empty() && titled(themes, "", 1).empty(),
+         "part of a theme's, a photo's, none: no name");
+    want(titled(themes, "ux0:customtheme/Long", 1).size() == 127 && titled(themes, "ux0:customtheme/Long", 1, 4) == "LLL" &&
+             titled(themes, "ux0:customtheme/None", 1).empty() && titled(themes, "ux0:customtheme/Wide", 3) == "Wide",
          "a name too long is cut, one that is empty is none, a row past its page has its own");
-    want(titled(db, "ux0:customtheme/One/bg.png", 1) == "refused", "no table of themes: refused");
-    const std::string one = "ux0:customtheme/One", more = "ux0:customtheme/One more", two = "ux0:theme/ABCD00001-TWO";
-    want(packaged(themes, "ux0:customtheme/One/bg.png") == one + "/a.png" && packaged(themes, "ux0:customtheme/One/a/b.png") == one + "/a.png" &&
-             packaged(themes, "ux0:theme/ABCD00001-TWO/bg.png") == two + "/a.png",
-         "a theme's package image: the file in its own folder");
-    want(packaged(themes, "ux0:customtheme/One more/bg.png") == more + "/a.png", "two themes with one name for it: each its own folder's");
-    want(packaged(themes, "ux0:customtheme/None/bg.png") == "ux0:customtheme/None/a.png", "a theme without a name: its package image all the same");
-    want(packaged(themes, "ur0:user/00/photo.png").empty() && packaged(themes, "ux0:customtheme/On/bg.png").empty() &&
-             packaged(themes, "ux0:customtheme/One").empty() && packaged(themes, "").empty(),
+    want(titled(db, "ux0:customtheme/One", 1) == "refused", "no table of themes: refused");
+    const std::string one = "ux0:customtheme/One", more = "ux0:customtheme/One more";
+    want(packaged(themes, "ux0:customtheme/One") == one + "/a.png" && packaged(themes, "ux0:theme/ABCD00001-TWO") == "ur0:shell/theme/a.png",
+         "a theme's package image: the file in its own folder, a Store one's where SceShell unlocked it");
+    want(packaged(themes, "ux0:customtheme/One more") == more + "/a.png", "two themes with one name for it: each its own folder's");
+    want(packaged(themes, "ux0:customtheme/None") == "ux0:customtheme/None/a.png", "a theme without a name: its package image all the same");
+    want(packaged(themes, "ur0:user/00/photo.png").empty() && packaged(themes, "ux0:customtheme/On").empty() &&
+             packaged(themes, "ux0:customtheme/One/").empty() && packaged(themes, "").empty(),
          "a photo, a wave, another folder: no package image");
     const Bytes whole = repacked(themes, one, "ur0:p", 0), blob = repacked(themes, one, NULL, 22);
-    want(whole != themes && packaged(whole, "ux0:customtheme/One/bg.png") == "ur0:p" && packaged(whole, "ux0:customtheme/One more/bg.png") == more + "/a.png",
+    want(whole != themes && packaged(whole, "ux0:customtheme/One") == "ur0:p" && packaged(whole, "ux0:customtheme/One more") == more + "/a.png",
          "a package image with a whole path: that");
-    want(blob != themes && packaged(blob, "ux0:customtheme/One/bg.png").empty() && titled(*const_cast<Bytes*>(&blob), "ux0:customtheme/One/bg.png", 1) == "One",
+    want(blob != themes && packaged(blob, "ux0:customtheme/One").empty() && titled(*const_cast<Bytes*>(&blob), "ux0:customtheme/One", 1) == "One",
          "a theme that has none: none, its name all the same");
-    want(packaged(themes, "ux0:customtheme/One/bg.png", (int)one.size() + 7) == one + "/a.png" && packaged(themes, "ux0:customtheme/One/bg.png", (int)one.size() + 6).empty(),
+    want(packaged(themes, "ux0:customtheme/One", (int)one.size() + 7) == one + "/a.png" && packaged(themes, "ux0:customtheme/One", (int)one.size() + 6).empty(),
          "a path too long for its room: none");
     int names = 0;
     bool ends = true;
@@ -467,8 +466,8 @@ int main(int argc, char** argv) {
         Bytes b = themes;
         for (int k = rnd() % 12; k >= 0; k--) b[rnd() % b.size()] = (uint8_t)rnd();
         if (i % 5 == 0) b.resize(rnd() % b.size());
-        const std::string n = titled(b, i & 1 ? "ux0:customtheme/One/bg.png" : "ux0:theme/ABCD00001-TWO/bg.png", (int)(rnd() % 20));
-        ends = ends && n != "no end" && packaged(b, i & 1 ? "ux0:customtheme/One/bg.png" : "ux0:theme/ABCD00001-TWO/bg.png", 64) != "no end";
+        const std::string n = titled(b, i & 1 ? "ux0:customtheme/One" : "ux0:theme/ABCD00001-TWO", (int)(rnd() % 20));
+        ends = ends && n != "no end" && packaged(b, i & 1 ? "ux0:customtheme/One" : "ux0:theme/ABCD00001-TWO", 64) != "no end";
         names += n != "refused" && !n.empty();
     }
     want(ends, "damaged ones: every name and path ends");

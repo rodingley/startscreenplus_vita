@@ -10,7 +10,7 @@
 // The pictures' folder, also on ur0: there from the start, as the memory card isn't.
 #define PICTURE_DIR "ur0:data/StartScreenPlus"
 
-enum { GLASS_LIGHT, GLASS_STANDARD, GLASS_DARK };  // 25, 50 and 75% black
+enum { GLASS_LIGHT, GLASS_STANDARD, GLASS_DARK, GLASS_SOLID, GLASS_CLEAR };  // 25, 50 and 75% black (as saved since 1.0), 100 and 0%
 enum { WALLPAPER_HOME, WALLPAPER_DEFAULT, WALLPAPER_OWN };
 enum { PRIMARY_NOTIFICATIONS, PRIMARY_MUSIC };
 
@@ -44,11 +44,20 @@ int settingsFormat(const Settings& s, char* out, int cap);
 int settingsRead(Settings& s);
 // A new file first, then in the old one's place: 0, or an error code.
 int settingsWrite(const Settings& s);
+// The theme that is on, by the registry: its folder, as app.db's list of them has it ("ux0:theme/<id>"),
+// none when it can't be read. And whether it is another than the Vita's own (settings_rows.h).
+const int kThemeName = 256;
+bool settingsTheme(char* name);
+bool settingsThemeOn();
+// And it is the start screen's too, its colours on the panels.
+bool settingsPanelsThemed();
+// Those settings' Peel Background with the theme that is on.
+int settingsPeel(const Settings& s);
 
 // The start screen's side: read once at each start screen, with a log line,
 // before anything uses them.
 void settingsLoad();
-float settingsGlass();  // the dark's alpha
+float settingsGlass();  // the dark's alpha, on the panels and the passcode screen
 bool settingsMusic();
 bool settingsNotifications();
 bool settingsBackButton();
@@ -56,10 +65,14 @@ bool settingsPeelZoom();
 bool settingsMusicFirst();  // the music is the primary panel
 int settingsWallpaper();  // WALLPAPER_*
 
-// Between start screens: the wallpaper as the file has it now, -1 before the
+// Between start screens: the wallpaper as the file and the theme have it now, -1 before the
 // first start screen. Those above stay as that start screen read them.
 int settingsWallpaperNow();
+bool settingsHomeSet();  // the theme's picture is chosen in the file as it is now, whether a theme is on or not
+// SceShell has put a theme on, or the Vita's own back: Peel Background goes with it (settings_rows.h),
+// in the file too. For the same thread as settingsLook.
+void settingsThemePicked();
 // Looks whether the file was written since the last time, by its time and
-// size, and reads it then. True when it was read. us: the time now. For one
+// size, and reads it then. True when it was read, or a theme changed the wallpaper. us: the time now. For one
 // thread, off the UI's.
 bool settingsLook(int64_t us);

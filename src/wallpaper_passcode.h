@@ -4,6 +4,9 @@
 
 // The picture when it's ready to be shown, or NULL (wallpaper.cpp).
 paf::graph::Surface* wallpaperPicture();
+// The one for the passcode screen: none after a peel with Sony's blue behind it, as the two
+// are one picture, even when it is ready by then.
+paf::graph::Surface* wallpaperAfterPeel();
 // How wide it is to be drawn, 544 high: 960, or more for one whose sides are off the screen.
 float wallpaperWide();
 

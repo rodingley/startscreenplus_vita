@@ -8,10 +8,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <initializer_list>
 #include <string>
 #include <vector>
 
 #include "passcode_keys.h"
+#include "glow_shapes.h"
+#include "theme_colours.h"
 
 static int g_bad;
 #define CHECK(x, ...) \
@@ -68,9 +71,149 @@ static void glows(const std::vector<uint8_t>& d, const char* v) {
     CHECK(n == 1, "%s: where a press picks its glow found %d times", v, n);
 }
 
+// The keys and the bar in a theme's colours, and Sony's blue glows in its glow's.
+static void colours() {
+    const PanelColours persona = {{1, 0xF5 / 255.0f, 0xC2 / 255.0f, 0x86 / 255.0f}, {0, 0, 0, 1}, {1, 0.5f, 0, 1}};
+    const PanelColours next = {{0x18 / 255.0f, 0x1A / 255.0f, 0x1E / 255.0f, 0xE6 / 255.0f}, {1, 1, 1, 1}, {0, 0, 0, 0}};
+    const PanelColours none = {{1, 1, 1, 0}, {1, 1, 1, 1}, {0.5f, 1, 0, 0.5f}};
+    const PanelColours glass = {{0, 0, 0, 0.5f}, {1, 1, 1, 1}, {1, 1, 1, 0.24f}};  // no theme
+    for (const PanelColours* p : {&persona, &next, &none, &glass}) {
+        for (int i = 0; i < 1 << 16; i++) {  // a button on its panel: the same picture as the plate drawn over the background
+            const uint8_t grey = (uint8_t)(i >> 8), a = (uint8_t)i, was[4] = {grey, grey, grey, a};
+            uint8_t to[4];
+            plateIn(was, *p, to);
+            if (!grey) CHECK(to[3] == a && !to[0] && !to[1] && !to[2], "the plate's shadow with something under it");
+            if (!a) CHECK(!to[3], "the background where the plate is clear");
+            if (grey < 0x30 || !a) continue;
+            for (int k = 0; k < 3; k++)
+                for (float screen : {0.0f, 0.5f, 1.0f}) {
+                    const float under = p->bg[k] * p->bg[3] + screen * (1 - p->bg[3]);
+                    const float want = grey / 255.0f * p->text[k] * (a / 255.0f) + under * (1 - a / 255.0f);
+                    const float got = to[k] / 255.0f * (to[3] / 255.0f) + screen * (1 - to[3] / 255.0f);
+                    CHECK(want - got < 1.6f / 255 && got - want < 1.6f / 255, "a key isn't the panel's button");
+                }
+        }
+        const uint8_t bar[4] = {0, 0, 0, kBarAlpha}, line[4] = {0, 0, 0, 106};
+        uint8_t to[4];
+        barIn(bar, *p, to);
+        for (int k = 0; k < 4 && p->bg[3] > 0; k++) CHECK(to[k] == (uint8_t)(p->bg[k] * 255 + 0.5f), "the bar isn't the panel's background");
+        barIn(line, *p, to);
+        for (int k = 0; k < 4 && (k == 3 || p->edge[3] > 0); k++) CHECK(to[k] == (uint8_t)(p->edge[k] * 255 + 0.5f), "the bar's line isn't the panel's outline");
+        const uint8_t clear[4] = {0, 0, 0, 0};
+        barIn(clear, *p, to);
+        CHECK(!to[3], "something where the bar has nothing");
+    }
+    // A number's sign at rest: the blue round it gone, the number itself (858BD3 to white) as solid as it was, its edge in between.
+    for (int a = 0; a < 256; a++) {
+        uint8_t to[4], before = 0;
+        for (int part = 0; part <= 109; part++) {  // from that blue to the number's darkest
+            const uint8_t was[4] = {(uint8_t)(0x18 + part), (uint8_t)(0x3E + part * 77 / 109), (uint8_t)(0xC6 + part * 13 / 109), (uint8_t)a};
+            plainIn(was, to);
+            CHECK(to[0] == 255 && to[1] == 255 && to[2] == 255 && to[3] >= before && (part || !to[3]) && (part < 94 || to[3] == a), "a number's edge");
+            before = to[3];
+        }
+        const uint8_t white[4] = {250, 250, 250, (uint8_t)a};
+        plainIn(white, to);
+        CHECK(to[3] == a, "a number less solid than Sony's");
+    }
+    // Which of a number's two signs it is, by the lightest of its solid colours: 244 to 251 in the ten at
+    // rest, 199 to 214 in the ten pressed; what is clear is white in both (ime_plugin.rco).
+    for (int least = 199; least <= 251; least++) {
+        uint8_t colours[256 * 4] = {0x18, 0x3E, 0xC6, 0};
+        for (int k = 0; k < 4; k++) colours[255 * 4 + k] = k < 3 ? 255 : 0;
+        for (int k = 0; k < 4; k++) colours[100 * 4 + k] = (uint8_t)(k < 2 ? least : 255);
+        if (least <= 214 || least >= 244) CHECK(restSign(colours) == (least >= 244), "a number's sign taken for its other one");
+    }
+    // The light of what is pressed: added in a light words' colour, laid over in a dark one, the rest of the picture's word as it was.
+    const struct { float c[4]; uint32_t how; const char* name; } kWords[] = {
+        {{1, 1, 1, 1}, 2, "none, and Next"}, {{0, 0, 0, 1}, 1, "Persona 4 Golden and Uncharted"}, {{0x2F / 255.0f, 0x29 / 255.0f, 0x08 / 255.0f, 1}, 1, "Tearaway"},
+        {{1, 0xB8 / 255.0f, 0x4B / 255.0f, 1}, 2, "an orange one"}, {{1, 0, 0, 1}, 1, "a red one"}};
+    for (const auto& w : kWords)
+        for (uint32_t was : {1u, 2u, 0x1A2F1u, 0x1A2F2u}) {
+            uint32_t obj[16] = {};
+            obj[0x30 / 4] = was;
+            lightHow(obj, w.c);
+            CHECK(obj[0x30 / 4] == ((was & ~0xFu) | w.how), "%s: the light of what is pressed", w.name);
+        }
+    lightHow(0, kWords[0].c);
+    // The D-pad's outline: taken for the theme's only from Sony's, and back only from that one.
+    const float glow[4] = {0xCA / 255.0f, 0, 0, 1}, others[4] = {0, 1, 0, 1}, asKept[4] = {0, 0.7490196228f, 1, 1};
+    float now[4];
+    memcpy(now, asKept, sizeof(now));
+    CHECK(outlineTo(now, kSonysOutline, glow) && !memcmp(now, glow, sizeof(now)), "the outline isn't the glow's");
+    CHECK(!outlineTo(now, kSonysOutline, others) && !memcmp(now, glow, sizeof(now)), "an outline that isn't Sony's changed");
+    CHECK(outlineTo(now, glow, kSonysOutline) && outlineIs(now, asKept), "the outline isn't Sony's again");
+    // A key's light under its sign, and back, each found by its number as before, the rest where it was.
+    for (uint32_t first : {0u, 1u}) {
+        Drawn all[4], was[4];
+        uint32_t n = 0;
+        for (uint32_t i = first; i < 4; i++, n++) all[n][0] = 100 + i, all[n][1] = 200 + i, all[n][2] = 0x5A800007 | i << 3;
+        memcpy(was, all, sizeof(all));
+        for (int again = 0; again < 2; again++) {
+            CHECK(drawUnder(all, n, 3, 2), "a key's light and sign are there");
+            CHECK(!memcmp(all, was, (n - 2) * sizeof(Drawn)) && !memcmp(all[n - 2], was[n - 1], sizeof(Drawn)) && !memcmp(all[n - 1], was[n - 2], sizeof(Drawn)),
+                  "a key's light isn't just under its sign");
+        }
+        for (int again = 0; again < 2; again++) CHECK(drawUnder(all, n, 2, 3) && !memcmp(all, was, n * sizeof(Drawn)), "a key isn't as Sony made it again");
+        CHECK(!drawUnder(all, n, 9, 2) && !drawUnder(all, n, 3, 9) && !drawUnder(all, 0, 3, 2) && !memcmp(all, was, n * sizeof(Drawn)), "one that isn't there");
+    }
+    const uint8_t sonys[3] = {0x38, 0xB6, 0xFF}, blue[3] = {0x12, 0xE6, 0xFF}, red[3] = {0xCA, 0, 0}, black[3] = {0, 0, 0}, white[3] = {255, 255, 255};
+    CHECK(sonysGlow(sonys) && !sonysGlow(blue) && !sonysGlow(red), "Sony's own glow known");
+    for (int i = 0; i < 1 << 16; i++) {
+        const uint8_t was[4] = {(uint8_t)(i & 0xF0), (uint8_t)(i >> 4 & 0xF0), (uint8_t)(i >> 8 & 0xF0), (uint8_t)i};
+        const int most = was[0] > was[1] ? (was[0] > was[2] ? was[0] : was[2]) : was[1] > was[2] ? was[1] : was[2];
+        const int least = was[0] < was[1] ? (was[0] < was[2] ? was[0] : was[2]) : was[1] < was[2] ? was[1] : was[2];
+        for (const uint8_t* c : {blue, red, white}) {
+            uint8_t to[4];
+            glowIn(was, c, to);
+            const int m = to[0] > to[1] ? (to[0] > to[2] ? to[0] : to[2]) : to[1] > to[2] ? to[1] : to[2];
+            CHECK(m == most && to[3] == was[3], "a glow as bright and as clear as Sony's");
+            if (c == red) CHECK(to[0] == most && to[1] == least && to[2] == least, "a red one red, its white as white");
+        }
+        uint8_t to[4];
+        glowIn(was, black, to);
+        CHECK(to[0] == least && to[1] == least && to[2] == least, "none with a black one");
+    }
+}
+
+// The round lights, from pictures laid out in every way PAF may have them.
+static void lights() {
+    enum { LINES, DOWN_FIRST, ACROSS_FIRST };
+    for (int how : {LINES, DOWN_FIRST, ACROSS_FIRST}) {
+        const auto at = [&](int x, int y) {
+            if (how == LINES) return y * kGlowSide + x;
+            int i = 0;
+            for (int b = 0; b < 6; b++) i |= (y >> b & 1) << (2 * b + (how == ACROSS_FIRST)) | (x >> b & 1) << (2 * b + (how == DOWN_FIRST));
+            return i;
+        };
+        // As Sony's: bright at the edges, brighter to the right and the bottom by a little, the
+        // top one's two top corners (not quite alike) clear; and its colours in another order.
+        const auto alpha = [](int x, int y, bool top) {
+            if (top && y < 8 && (x < 8 - y || x > 56 + y)) return 0;
+            const int in = x < y ? (x < 63 - y ? x : 63 - y) : (y < 63 - x ? y : 63 - x);
+            return 230 - 6 * in + x / 16 + y / 16;
+        };
+        uint8_t top[kGlowPixels], middle[kGlowPixels], bottom[kGlowPixels], lone[kGlowPixels], a[1024] = {}, b[1024] = {};
+        for (int i = 0; i < 256; i++) a[i * 4 + 3] = (uint8_t)i, b[i * 4 + 3] = (uint8_t)(255 - i);
+        for (int y = 0; y < kGlowSide; y++)
+            for (int x = 0; x < kGlowSide; x++) top[at(x, y)] = (uint8_t)alpha(x, y, true), middle[at(x, y)] = (uint8_t)(255 - alpha(x, y, false));
+        const uint32_t down = downBits(top, a, middle, b, how == LINES);
+        CHECK(down == (how == LINES ? 0xFC0u : how == DOWN_FIRST ? 0x555u : 0xAAAu), "the lights' order %d: %03X", how, (unsigned)down);
+        turnGlow(top, down, bottom, lone);
+        bool same = true;
+        for (int y = 0; y < kGlowSide; y++)
+            for (int x = 0; x < kGlowSide; x++)
+                same &= bottom[at(x, y)] == top[at(x, 63 - y)] && lone[at(x, y)] == top[at(x, y < 32 ? y : 63 - y)];
+        CHECK(same, "a bottom row's or a lone one's light, order %d", how);
+        CHECK(how == LINES || !downBits(middle, b, middle, b, false), "an order read from two pictures alike");
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     when();
+    colours();
+    lights();
     static const char* const kVersions[] = {"3.60", "3.61", "3.63", "3.65", "3.67", "3.68",
                                             "3.69", "3.70", "3.71", "3.72", "3.73", "3.74"};
     int others0 = -1;

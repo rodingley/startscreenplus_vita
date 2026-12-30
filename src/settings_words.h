@@ -189,33 +189,35 @@ const Words kWords[] = {
          u"Panel Opacity",  // English (United Kingdom)
          u"Panel Saydamlığı",  // Turkish
      }},
-    // In Sony's way of saying it, not Sony's own words.
+    // In Sony's way of saying it, not Sony's own words (but the passcode's: power_manage_plugin 0x2CD8FFB3).
     {"glass_hint",
      {
-         u"ミュージックとお知らせのパネルの濃さを設定します。カスタムテーマを使用しているときは、テーマの色が優先されます。",  // Japanese
-         u"Sets how dark the music and notifications panels are. If you use a custom theme, the colors of the theme are used instead.",  // English (United States)
-         u"Définit l'opacité des panneaux de la musique et des notifications. Si vous utilisez un thème personnalisé, les couleurs du thème sont utilisées.",  // French
-         u"Establece la opacidad de los paneles de la música y las notificaciones. Si usas un tema personalizado, se usarán los colores del tema.",  // Spanish
-         u"Bestimmt, wie dunkel die Panels von Musik und Mitteilungen sind. Wenn du ein benutzerdefiniertes Design verwendest, werden die Farben des Designs verwendet.",  // German
-         u"Imposta l'opacità dei pannelli della musica e delle notifiche. Se usi un tema personalizzato, vengono usati i colori del tema.",  // Italian
-         u"Stelt in hoe donker de panelen van de muziek en meldingen zijn. Als je een aangepast thema gebruikt, worden de kleuren van het thema gebruikt.",  // Dutch
-         u"Define a opacidade dos painéis da música e das notificações. Se utilizar um tema personalizado, serão utilizadas as cores do tema.",  // Portuguese (Portugal)
-         u"Настройка затемнения панелей музыки и уведомлений. Если используется пользовательская тема, применяются цвета темы.",  // Russian
-         u"음악과 알림의 패널을 얼마나 어둡게 할지 설정합니다. 사용자 정의 테마를 사용하는 경우 테마의 색이 적용됩니다.",  // Korean
-         u"設定音樂及最新資訊的面板深淺。使用自訂主題時，將套用主題的顏色。",  // Chinese (traditional)
-         u"设定音乐及最新资讯的面板深浅。使用定制主题时，将应用主题的颜色。",  // Chinese (simplified)
-         u"Määrittää, kuinka tummia musiikin ja ilmoitusten paneelit ovat. Jos käytät mukautettua teemaa, käytetään teeman värejä.",  // Finnish
-         u"Anger hur mörka panelerna för musiken och notiserna är. Om du använder ett anpassat tema används temats färger i stället.",  // Swedish
-         u"Indstiller, hvor mørke panelerne for musikken og meddelelserne er. Hvis du bruger et brugerdefineret tema, bruges temaets farver i stedet.",  // Danish
-         u"Innstiller hvor mørke panelene for musikken og varslingene er. Hvis du bruker et brukerdefinert tema, brukes temaets farger i stedet.",  // Norwegian
-         u"Ustawia stopień przyciemnienia paneli muzyki i powiadomień. Jeśli używany jest motyw niestandardowy, stosowane są kolory motywu.",  // Polish
-         u"Configura a opacidade dos painéis da música e das notificações. Se você usar um tema personalizado, as cores do tema serão usadas.",  // Portuguese (Brazil)
-         u"Sets how dark the music and notifications panels are. If you use a custom theme, the colours of the theme are used instead.",  // English (United Kingdom)
-         u"Müzik ve bildirim panellerinin ne kadar koyu olacağını belirler. Özel bir tema kullanıyorsanız, temanın renkleri kullanılır.",  // Turkish
+         u"ミュージックとお知らせのパネル、パスコードのボタンの濃さを設定します。カスタムテーマを使用しているときは、テーマの色が優先されます。",  // Japanese
+         u"Sets how dark the music and notifications panels and the passcode buttons are. If you use a custom theme, the colors of the theme are used instead.",  // English (United States)
+         u"Définit l'opacité des panneaux de la musique et des notifications, et des touches du code. Si vous utilisez un thème personnalisé, les couleurs du thème sont utilisées.",  // French
+         u"Establece la opacidad de los paneles de la música y las notificaciones, y de los botones de la clave. Si usas un tema personalizado, se usarán los colores del tema.",  // Spanish
+         u"Bestimmt, wie dunkel die Panels von Musik und Mitteilungen und die Tasten für den Passcode sind. Bei einem benutzerdefinierten Design werden dessen Farben verwendet.",  // German
+         u"Imposta l'opacità dei pannelli della musica e delle notifiche e dei tasti del codice d'accesso. Se usi un tema personalizzato, vengono usati i colori del tema.",  // Italian
+         u"Stelt in hoe donker de panelen van de muziek en meldingen en de toetsen van de toegangscode zijn. Bij een aangepast thema worden de kleuren van het thema gebruikt.",  // Dutch
+         u"Define a opacidade dos painéis da música e das notificações e dos botões do código de acesso. Se utilizar um tema personalizado, serão utilizadas as cores do tema.",  // Portuguese (Portugal)
+         u"Настройка затемнения панелей музыки и уведомлений и кнопок секретного кода. Если используется пользовательская тема, применяются цвета темы.",  // Russian
+         u"음악과 알림의 패널, 비밀번호 버튼을 얼마나 어둡게 할지 설정합니다. 사용자 정의 테마를 사용하는 경우 테마의 색이 적용됩니다.",  // Korean
+         u"設定音樂及最新資訊的面板、通行碼按鍵的深淺。使用自訂主題時，將套用主題的顏色。",  // Chinese (traditional)
+         u"设定音乐及最新资讯的面板、通行码按键的深浅。使用定制主题时，将应用主题的颜色。",  // Chinese (simplified)
+         u"Määrittää, kuinka tummia musiikin ja ilmoitusten paneelit ja salakoodin painikkeet ovat. Jos käytät mukautettua teemaa, käytetään teeman värejä.",  // Finnish
+         u"Anger hur mörka panelerna för musiken och notiserna och säkerhetskodens knappar är. Om du använder ett anpassat tema används temats färger i stället.",  // Swedish
+         u"Indstiller, hvor mørke panelerne for musikken og meddelelserne og adgangskodens knapper er. Hvis du bruger et brugerdefineret tema, bruges temaets farver i stedet.",  // Danish
+         u"Innstiller hvor mørke panelene for musikken og varslingene og sikkerhetskodens knapper er. Hvis du bruker et brukerdefinert tema, brukes temaets farger i stedet.",  // Norwegian
+         u"Ustawia stopień przyciemnienia paneli muzyki i powiadomień oraz przycisków kodu dostępu. Jeśli używany jest motyw niestandardowy, stosowane są kolory motywu.",  // Polish
+         u"Configura a opacidade dos painéis da música e das notificações e dos botões do código de acesso. Se você usar um tema personalizado, as cores do tema serão usadas.",  // Portuguese (Brazil)
+         u"Sets how dark the music and notifications panels and the passcode buttons are. If you use a custom theme, the colours of the theme are used instead.",  // English (United Kingdom)
+         u"Müzik ve bildirim panellerinin ve geçiş kodu düğmelerinin ne kadar koyu olacağını belirler. Özel bir tema kullanıyorsanız, temanın renkleri kullanılır.",  // Turkish
      }},
     SAME("glass_light", u"25%"),
     SAME("glass_standard", u"50%"),
     SAME("glass_dark", u"75%"),
+    SAME("glass_solid", u"100%"),
+    SAME("glass_clear", u"0%"),
     // Sony has no name for the picture behind the peel. Its word for such a
     // picture is background ("Home Screen Backgrounds"), never wallpaper; its
     // verb for the peel is the one in topmenu_plugin's "To close an application,

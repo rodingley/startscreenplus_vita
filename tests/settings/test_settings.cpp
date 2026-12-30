@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 static int g_failed;
 static void want(bool ok, const char* what) {
@@ -22,7 +23,7 @@ static Settings read(const char* text) {
 
 int main() {
     want(standard(read("")), "no file: the standard settings");
-    want(standard(read("glass=3\nmusic=2\nwallpaper=9\nback_button=-1\nnotifications=\nglass\n=1\n#music=0\nxmusic=0\nmusic=00\nprimary_panel=2\nprimary=1\n")),
+    want(standard(read("glass=5\nmusic=2\nwallpaper=9\nback_button=-1\nnotifications=\nglass\n=1\n#music=0\nxmusic=0\nmusic=00\nprimary_panel=2\nprimary=1\n")),
          "values that can't be are passed over");
     const Settings r = read("wallpaper=0\r\n  glass=2 \r\nnotifications=0");
     want(r.wallpaper == WALLPAPER_HOME && r.glass == GLASS_DARK && r.notifications == 0 && r.music == 1, "read as written");
@@ -40,7 +41,7 @@ int main() {
     want(read("peel_zoom=0\n").peelZoom == 0, "the zoom off");
     int all = 0;
     char text[512];
-    for (int g = 0; g < 3; g++)
+    for (int g = 0; g < 5; g++)
         for (int b = 0; b < 16; b++)
             for (int w = 0; w < 6; w++, all++) {
                 Settings s = {g, b & 1, b >> 1 & 1, b >> 2 & 1, w % 3, w / 3, b >> 3};
@@ -51,17 +52,23 @@ int main() {
                 want(settingsFormat(s, text, n - 1) < 0, "too little room refused");
             }
     // The rows that come and go: Primary Panel with both panels on; Panel Opacity
-    // with one on, and no custom theme.
+    // without a custom theme, with no panel on too (the passcode buttons have it).
     for (int b = 0; b < 8; b++) {
         const bool m = b & 1, n = b >> 1 & 1, theme = b >> 2 & 1;
         const Settings s = {1, m, n, 1, 1, 0, 1};
         want(rowShows(ROW_PRIMARY_PANEL, s, theme) == (m && n), "Primary Panel there with both panels only");
-        want(rowShows(ROW_GLASS, s, theme) == ((m || n) && !theme), "Panel Opacity there when it does something only");
+        want(rowShows(ROW_GLASS, s, theme) == !theme, "Panel Opacity there when it does something only");
     }
-    want(isCustomTheme("ux0:theme/PCSF00688-P000000000002914") && isCustomTheme("ux0:customtheme/VitaTheme") &&
-             isCustomTheme("ur0:customtheme/Next") && isCustomTheme("uma0:x") == false, "custom themes known");
-    want(!isCustomTheme("") && !isCustomTheme("u") && !isCustomTheme("vs0:data/internal/theme") && !isCustomTheme("default"),
-         "Sony's own theme isn't a custom one");
+    want(themeOnPanels(true, 0, 2) && themeOnPanels(true, -1, 0), "a theme on the panels");
+    want(!themeOnPanels(true, 0, 0) && !themeOnPanels(true, 0, 1) && !themeOnPanels(false, 0, 2) && !themeOnPanels(false, -1, 0),
+         "none on them with Default or a photo on the start screen, or none on");
+    want(themeIsOn("ux0:theme/PCSF00688-P000000000002914") && themeIsOn("ux0:customtheme/VitaTheme") &&
+             themeIsOn("ur0:shell/theme") && themeIsOn("pd0:theme") &&
+             themeIsOn("vs0:data/internal/theme2") && themeIsOn("vs0:data"), "another theme known");
+    want(!themeIsOn("") && !themeIsOn("vs0:data/internal/theme"), "the Vita's own theme known");
+    want(peelWith(WALLPAPER_HOME, true) == WALLPAPER_HOME && peelWith(WALLPAPER_HOME, false) == WALLPAPER_DEFAULT, "the theme's picture, Default without one");
+    for (int w : {(int)WALLPAPER_DEFAULT, (int)WALLPAPER_OWN})
+        want(peelWith(w, true) == w && peelWith(w, false) == w, "Image and Default whatever the theme");
     unsigned seed = 1;
     for (int i = 0; i < 20000; i++) {
         const Settings s = {1, 1, 1, 1, 1, 1, 1};

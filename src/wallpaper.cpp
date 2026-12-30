@@ -178,9 +178,11 @@ Surface *g_whole, *g_behind;  // the picture whole, and without the status bar's
 Surface* g_fitted;            // and as the page turn needs it with a photo on the start screen
 float g_part[4];              // the part of that photo g_fitted is for
 SurfaceCLUT* g_clut;
+bool g_bluePeel;        // the last start screen went with Sony's blue behind it
 bool g_shown;           // g_behind is PAF's picture behind the page turns
 bool g_backSaid;
 int g_tries;
+int g_madeRead;         // homePictureMade() as the home screen's was read
 SceInt64 g_nextTry, g_lastUsed, g_nextBack, g_goneAt;
 bool g_begun;           // looked at the settings, or a start screen came first
 SceInt64 g_ahead;       // until then a picture read ahead of the first start screen is kept
@@ -449,8 +451,8 @@ void freeMemory() {
 void sonysBack(SceInt64 now) {
     if (now < g_nextBack) return;
     g_nextBack = now + 1000000;
-    Surface* blue = NULL;
-    paf::Plugin* power = paf_<FindFn>(W_FIND)("power_manage_plugin");
+    static Surface* blue;  // kept once found (120 x 68): PAF reads it from its file each time it is asked, 12 ms
+    paf::Plugin* power = blue ? NULL : paf_<FindFn>(W_FIND)("power_manage_plugin");
     if (power) {
         HashID id;
         sceClibMemset(&id, 0, sizeof(id));
@@ -463,7 +465,6 @@ void sonysBack(SceInt64 now) {
         return;
     }
     paf_<SetBehindFn>(W_SET_BEHIND)(&blue);
-    paf_<RefFn>(W_RELEASE)(blue);
     g_shown = false;
 }
 
@@ -521,6 +522,7 @@ bool partChanged() {
 void readAhead(SceInt64 now) {
     Settings s;
     settingsRead(s);
+    s.wallpaper = settingsPeel(s);
     if (s.wallpaper == WALLPAPER_DEFAULT || !findWallPaf()) return;
     g_want = s.wallpaper;
     g_active = true;
@@ -535,6 +537,7 @@ void wallpaperScreen() {
     g_ahead = 0;
     g_want = settingsWallpaper();
     g_screen = true;
+    g_bluePeel = false;
     g_shown = false;  // Sony's setup has just put its own there
     wallpaperPasscodeScreen();
     if (g_want == WALLPAPER_DEFAULT) return;
@@ -545,7 +548,9 @@ void wallpaperScreen() {
     // Another photo of Sony's since it was read: made for that one, once nothing has it.
     if (g_behind) {
         const float photo = sonysPhotoWide(), wide = photo > 960 && photo <= 4096 ? photo : 960;
-        if (!samePhotoWide(wide, g_wide)) g_have = WALLPAPER_DEFAULT;
+        // Or another of the home screen's was made since. (One made while a start screen is up isn't
+        // put there: nothing changes while it is looked at.)
+        if (!samePhotoWide(wide, g_wide) || (g_have == WALLPAPER_HOME && g_madeRead != homePictureMade())) g_have = WALLPAPER_DEFAULT;
     }
     g_active = true;
     g_tries = 5;  // a picture can be moved here, or made, after the first start screen
@@ -554,6 +559,7 @@ void wallpaperScreen() {
 }
 
 void wallpaperGone() {
+    g_bluePeel = g_screen && !g_shown;
     g_screen = false;
     g_goneAt = sceKernelGetProcessTimeWide();
 }
@@ -561,6 +567,8 @@ void wallpaperGone() {
 paf::graph::Surface* wallpaperPicture() {
     return g_behind && g_have == g_want ? g_whole : NULL;
 }
+
+paf::graph::Surface* wallpaperAfterPeel() { return g_bluePeel ? NULL : wallpaperPicture(); }
 
 float wallpaperWide() { return g_wide; }
 
@@ -573,7 +581,7 @@ void wallpaperTick() {
     }
     const bool ahead = now < g_ahead;
     // (One that comes during a peel can't be behind it any more, so not under it either.)
-    wallpaperPasscodeTick(ahead || (g_screen && !g_shown && peelMoving()) ? NULL : wallpaperPicture());
+    wallpaperPasscodeTick(ahead || (g_screen && !g_shown && peelMoving()) ? NULL : wallpaperAfterPeel());
     if (!g_active) return;  // Default
     if (g_job == JOB_RUNNING) return;
     if (g_job != JOB_NONE) {
@@ -609,15 +617,11 @@ void wallpaperTick() {
         return;
     }
     if ((g_screen || ahead) && g_want != WALLPAPER_DEFAULT) {
-        // The home screen's picture can be made while the start screen is up,
-        // when there was none: Settings, which makes it as it's chosen, was
-        // stopped before it was done. (Settings can only make the first page's;
-        // home_picture.cpp makes the page's that is shown, some seconds after
-        // the choice. A lock before that keeps the picture it began with to its
-        // end: it isn't changed once it's shown.)
-        static int s_made;
-        if (g_want == WALLPAPER_HOME && s_made != homePictureMade()) {
-            s_made = homePictureMade();
+        // The home screen's picture can be made while the start screen is up, when
+        // there was none: Settings, which makes it as it's chosen, was stopped
+        // before it was done.
+        if (g_want == WALLPAPER_HOME && g_madeRead != homePictureMade()) {
+            g_madeRead = homePictureMade();
             if (g_tries < 1) g_tries = 1;
             g_nextTry = 0;
         }
@@ -625,6 +629,7 @@ void wallpaperTick() {
             g_tries--;
             g_nextTry = now + 2000000;
             g_have = g_want;
+            g_madeRead = homePictureMade();
             startJob(g_want == WALLPAPER_OWN ? OWN_PICTURE_FILE : HOME_PICTURE_FILE);
         }
         return;

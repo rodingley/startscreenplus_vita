@@ -7,11 +7,11 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "toolchain")
 endif()
 
-project(StartScreenPlus VERSION 2.1 LANGUAGES C CXX ASM)
+project(StartScreenPlus VERSION 2.2 LANGUAGES C CXX ASM)
 include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 add_executable(StartScreenPlus src/main.cpp src/cover_image.cpp src/notify_panel.cpp src/peel.cpp src/updater.cpp src/migrate.cpp src/config_edit.cpp
-    src/m4a.cpp src/music_import.cpp src/mode_icons.cpp
+    src/m4a.cpp src/music_import.cpp src/music_db.cpp src/song_notice.cpp src/mode_icons.cpp
     src/settings.cpp src/settings_file.cpp src/settings_page.cpp src/wallpaper.cpp src/wallpaper_passcode.cpp
     src/home_picture.cpp src/home_picture_file.cpp src/home_picture_read.cpp src/home_wave.cpp
     src/own_picture.cpp src/big_png.cpp src/picture_p8.cpp src/picture_page.cpp
@@ -28,7 +28,7 @@ target_compile_definitions(StartScreenPlus PRIVATE SSM_VERSION="${PROJECT_VERSIO
 # (about 1 KB) after the code, and by itself the linker starts the data at the
 # next 64 KB, too close whenever the code ends just short of it ("segment 1
 # overlaps"). The gap is addresses, not memory: each segment loads on its own.
-target_link_options(StartScreenPlus PRIVATE -nostartfiles -nostdlib -Wl,--section-start=.data=0x81040000)
+target_link_options(StartScreenPlus PRIVATE -nostartfiles -nostdlib -Wl,--section-start=.data=0x81050000)
 target_link_libraries(StartScreenPlus
     taihen_stub
     SceLibKernel_stub
@@ -127,7 +127,7 @@ add_custom_command(OUTPUT ${FOLLOW_TEST}
             ${CMAKE_SOURCE_DIR}/tests/settings/test_follow.cpp ${CMAKE_SOURCE_DIR}/src/settings.cpp
             ${CMAKE_SOURCE_DIR}/src/settings_file.cpp -o ${FOLLOW_TEST}
     DEPENDS ${CMAKE_SOURCE_DIR}/src/settings.cpp ${CMAKE_SOURCE_DIR}/src/settings_file.cpp ${CMAKE_SOURCE_DIR}/src/settings.h
-            ${CMAKE_SOURCE_DIR}/src/home_follow.h ${CMAKE_SOURCE_DIR}/tests/settings/test_follow.cpp
+            ${CMAKE_SOURCE_DIR}/src/settings_rows.h ${CMAKE_SOURCE_DIR}/src/home_follow.h ${CMAKE_SOURCE_DIR}/tests/settings/test_follow.cpp
             ${CMAKE_SOURCE_DIR}/tests/migrate/fake/vita.h
     VERBATIM)
 add_custom_target(check_settings ALL COMMAND ${SETTINGS_TEST} COMMAND ${FOLLOW_TEST} DEPENDS ${SETTINGS_TEST} ${FOLLOW_TEST} VERBATIM)
@@ -205,7 +205,7 @@ add_custom_command(OUTPUT ${START_TEST}
             ${CMAKE_SOURCE_DIR}/tests/wallpaper/test_start.cpp -o ${START_TEST}
     DEPENDS ${CMAKE_SOURCE_DIR}/src/wallpaper.cpp ${CMAKE_SOURCE_DIR}/src/peel_fit.h ${CMAKE_SOURCE_DIR}/src/wallpaper.h ${CMAKE_SOURCE_DIR}/src/settings.h
             ${CMAKE_SOURCE_DIR}/src/own_picture.h ${CMAKE_SOURCE_DIR}/src/picture_p8.h ${CMAKE_SOURCE_DIR}/src/home_picture_file.h
-            ${CMAKE_SOURCE_DIR}/tests/wallpaper/test_start.cpp ${CMAKE_SOURCE_DIR}/tests/wallpaper/fake/paf.h
+            ${CMAKE_SOURCE_DIR}/src/settings_rows.h ${CMAKE_SOURCE_DIR}/tests/wallpaper/test_start.cpp ${CMAKE_SOURCE_DIR}/tests/wallpaper/fake/paf.h
             ${CMAKE_SOURCE_DIR}/tests/migrate/fake/vita.h
     VERBATIM)
 add_custom_target(check_start ALL COMMAND ${CMAKE_COMMAND} -E env ASAN_OPTIONS=detect_leaks=0 ${START_TEST} DEPENDS ${START_TEST} VERBATIM)
@@ -219,7 +219,7 @@ add_custom_command(OUTPUT ${MUSIC_TEST}
             -I${CMAKE_SOURCE_DIR}/tests/migrate/fake -I${CMAKE_SOURCE_DIR}/src
             ${CMAKE_SOURCE_DIR}/tests/music_import/test_music_import.cpp ${CMAKE_SOURCE_DIR}/src/m4a.cpp -o ${MUSIC_TEST}
     DEPENDS ${CMAKE_SOURCE_DIR}/src/m4a.cpp ${CMAKE_SOURCE_DIR}/src/m4a.h ${CMAKE_SOURCE_DIR}/src/music_import.cpp
-            ${CMAKE_SOURCE_DIR}/src/music_import.h ${CMAKE_SOURCE_DIR}/src/migrate.h
+            ${CMAKE_SOURCE_DIR}/src/music_import.h ${CMAKE_SOURCE_DIR}/src/song_notice.h ${CMAKE_SOURCE_DIR}/src/migrate.h
             ${CMAKE_SOURCE_DIR}/tests/music_import/test_music_import.cpp ${CMAKE_SOURCE_DIR}/tests/migrate/fake/vita.h
     VERBATIM)
 add_custom_target(check_music_import ALL
@@ -232,7 +232,7 @@ set(SLOTS_TEST ${CMAKE_CURRENT_BINARY_DIR}/test_slots)
 add_custom_command(OUTPUT ${SLOTS_TEST}
     COMMAND ${HOST_CXX} -std=c++11 -O1 -Wall -Wextra -Werror
             -I${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests/slots/test_slots.cpp -o ${SLOTS_TEST}
-    DEPENDS ${CMAKE_SOURCE_DIR}/src/panel_slots.h ${CMAKE_SOURCE_DIR}/tests/slots/test_slots.cpp
+    DEPENDS ${CMAKE_SOURCE_DIR}/src/panel_slots.h ${CMAKE_SOURCE_DIR}/src/finger.h ${CMAKE_SOURCE_DIR}/src/fill_parts.h ${CMAKE_SOURCE_DIR}/tests/slots/test_slots.cpp
     VERBATIM)
 add_custom_target(check_slots ALL COMMAND ${SLOTS_TEST} DEPENDS ${SLOTS_TEST} VERBATIM)
 
@@ -317,7 +317,8 @@ if(FIRMWARE_CHECK)
         COMMAND ${HOST_CXX} -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
                 -fno-sanitize-recover=all -I${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests/keys/test_keys.cpp
                 -o ${KEYS_TEST}
-        DEPENDS ${CMAKE_SOURCE_DIR}/src/passcode_keys.h ${CMAKE_SOURCE_DIR}/tests/keys/test_keys.cpp
+        DEPENDS ${CMAKE_SOURCE_DIR}/src/passcode_keys.h ${CMAKE_SOURCE_DIR}/src/theme_colours.h
+                ${CMAKE_SOURCE_DIR}/src/glow_shapes.h ${CMAKE_SOURCE_DIR}/tests/keys/test_keys.cpp
         VERBATIM)
     add_custom_target(check_keys ALL COMMAND ${KEYS_TEST} ${FIRMWARE_TOOLS}/.. DEPENDS ${KEYS_TEST} VERBATIM)
     if(NOT EXISTS "${FIRMWARE_TOOLS}/check_firmwares.py")

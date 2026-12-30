@@ -39,12 +39,14 @@ inline int sceKernelGetThreadId() { return 0; }
 inline int sceKernelChangeThreadPriority(int, int) { return 0; }
 #include "wallpaper.cpp"
 #include "picture_p8.h"
+#include "settings_rows.h"
 
 namespace {
 
 // ── The Vita ────────────────────────────────────────────────────────────────
 const SceInt64 kMs = 1000, kSecond = 1000000;
 int g_setting;
+bool g_themeOn = true;  // another theme than the Vita's own
 int g_reg[3];  // Sony's setting: 1 for a photo on the start screen, and its size
 int g_shownInFile;  // the whole picture's width in its file
 int g_wholeCut;     // bytes missing at its end
@@ -140,6 +142,7 @@ void restart(int setting) {
     g_want = g_have = WALLPAPER_DEFAULT;
     g_found = 0;
     g_tries = 0;
+    g_madeRead = homePictureMade();
     g_nextTry = g_lastUsed = g_nextBack = g_goneAt = 0;
 #ifndef BEFORE_READ_AHEAD
     g_begun = false;
@@ -151,16 +154,18 @@ void restart(int setting) {
 }  // namespace
 
 void logLine(const char*, ...) {}
+int g_madeNow;
 bool peelMoving() { return false; }
 bool peelPart(float* part) {
     memcpy(part, g_page, sizeof(g_page));
     return true;
 }
-int homePictureMade() { return 0; }
+int homePictureMade() { return g_madeNow; }
 void wallpaperPasscodeTick(paf::graph::Surface*) {}
 void wallpaperPasscodeScreen() {}
 bool wallpaperPasscodeShowing() { return false; }
-int settingsWallpaper() { return g_setting; }
+int settingsPeel(const Settings& s) { return peelWith(s.wallpaper, g_themeOn); }
+int settingsWallpaper() { return peelWith(g_setting, g_themeOn); }
 int settingsRead(Settings& s) {
     memset(&s, 0, sizeof(s));
     s.wallpaper = g_setting;
@@ -419,6 +424,25 @@ int main() {
         ticksTo(fake::now + 100 * kMs);
         check(ours(), "and read for one that does");
     }
+    printf("wallpaper: another picture made for the home screen\n");
+    restart(WALLPAPER_HOME);
+    ticksTo(13 * kSecond);
+    setUp();
+    const void* const before = g_behindNow;
+    int reads = g_fds;
+    g_madeNow++;
+    ticksTo(fake::now + 30 * kSecond);
+    check(ours() && g_behindNow == before && g_fds == reads, "while the start screen is up: the one there stays");
+    wallpaperGone();
+    ticksTo(fake::now + 500 * kMs);
+    setUp();
+    ticksTo(fake::now + 1500 * kMs);
+    check(ours() && g_fds == reads + 1 && g_taken.size() == 1, "the next start screen has it, half a second later too");
+    reads = g_fds;
+    wallpaperGone();
+    ticksTo(fake::now + 500 * kMs);
+    setUp();
+    check(ours() && g_fds == reads, "and it is read once");
     everyPicture();
     printf("wallpaper: Default\n");
     restart(WALLPAPER_DEFAULT);
@@ -426,6 +450,28 @@ int main() {
     setUp();
     ticksTo(20 * kSecond);
     check(!ours() && !g_asked && g_taken.empty() && fake::threads.empty(), "nothing looked up, read or changed");
+    printf("wallpaper: Home Screen, the Vita's own theme on\n");
+    g_themeOn = false;
+    restart(WALLPAPER_HOME);
+    ticksTo(13 * kSecond);
+    setUp();
+    ticksTo(20 * kSecond);
+    check(!ours() && !g_asked && g_taken.empty() && fake::threads.empty(), "Sony's blue, nothing looked up, read or changed");
+    wallpaperGone();
+    ticksTo(27 * kSecond);
+    g_themeOn = true;
+    setUp();
+    ticksTo(28 * kSecond);
+    check(ours(), "a theme picked: its picture at the next start screen");
+    wallpaperGone();
+    ticksTo(29 * kSecond);
+    g_themeOn = false;
+    setUp();
+    ticksTo(30 * kSecond);
+    check(!ours(), "back to the Vita's own: Sony's blue at the next one");
+    wallpaperGone();
+    ticksTo(40 * kSecond);
+    check(!ours() && g_taken.empty(), "and the memory free");
     if (g_failed) printf("wallpaper_start: %d check(s) FAILED\n", g_failed);
     return g_failed != 0;
 }

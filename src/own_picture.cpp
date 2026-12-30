@@ -42,6 +42,7 @@
 #include "big_png.h"
 #include "own_picture.h"
 #include "picture_p8.h"
+#include "picture_page.h"
 
 void logLine(const char* fmt, ...);  // main.cpp
 // sysmem_stub.S
@@ -205,16 +206,24 @@ void release(Block& b) {
 }
 
 // Sony's page asks for 8 MB more for the app, once as long as Settings runs
-// (0x8111411A). It is the Vita's memory, and it stays taken, so it's only asked
-// for here when something doesn't fit without it.
-bool allocateMore(Block& b, const char* name, int size) {
-    static bool more;
-    if (allocate(b, name, size)) return true;
-    if (more) return false;
-    const int rc = sceAppMgrGrowMemory(8 << 20, 1);
-    more = rc >= 0;
-    if (!more) logLine("own picture: no more memory to be had (0x%08X)", (unsigned)rc);
-    return more && allocate(b, name, size);
+// (0x8111411A), when a photo has been picked. Here before Sony's list opens: the list is
+// read into Settings, which has next to nothing left with this plugin's page open, and
+// PAF stops the app when it can't have its memory. Both pages use the same 8 MB
+// (own_picture.h): each gives back what it took of it once its photo is made (Sony's: 0x811158D2).
+PhotoMemory g_photoMemory;
+struct FreeMemory {
+    int size, user, gpu, phycont;
+};
+extern "C" int ssm_sceKernelGetFreeMemorySize(FreeMemory* info);
+int memoryLeft() {  // KB
+    FreeMemory left = {sizeof(left), 0, 0, 0};
+    return ssm_sceKernelGetFreeMemorySize(&left) < 0 ? -1 : left.user / 1024;
+}
+int moreMemory() {
+    if (g_photoMemory.there()) return 0;
+    const int before = memoryLeft(), rc = g_photoMemory.have([] { return sceAppMgrGrowMemory(kPhotoMemory, 1); });
+    logLine("own picture: 8 MB more for Sony's list: 0x%08X, %d KB left, %d before", (unsigned)rc, memoryLeft(), before);
+    return rc;
 }
 
 // ── The picture that was picked ─────────────────────────────────────────────
@@ -253,8 +262,10 @@ bool save(const char* path, const uint8_t* data, int size) {
             if (rc <= 0) break;
             at += rc;
         }
+        // On the storage itself before the old one goes, as Sony's is (0x1157D4 in Settings).
+        const int synced = at == size ? sceIoSyncByFd(fd, 0) : 0;
         const int closed = sceIoClose(fd);
-        if (at == size) rc = closed;
+        if (at == size) rc = synced < 0 ? synced : closed;
         else if (rc >= 0) rc = -1;
         if (rc >= 0) {
             // The picture before's whole one goes only now: until here nothing of it has.
@@ -369,7 +380,7 @@ int makeBigPng(uint8_t* out, void* work) {
     int w = 0, h = 0, made = 0;
     if (bigPngSize(file, &w, &h) && w >= kBigPngW && h >= kBigPngH && (int64_t)w * h > kBigPng) {
         Block b;
-        if (allocateMore(b, "StartScreenPlusPng", kBigPngSize + kBigPngWork)) {
+        if (allocate(b, "StartScreenPlusPng", kBigPngSize + kBigPngWork)) {
             uint8_t* const pixels = (uint8_t*)b.base;
             made = bigPngRead(file, pixels, pixels + kBigPngSize) ? 1 : -1;
             int atW, atH;
@@ -392,7 +403,7 @@ int makeBigPng(uint8_t* out, void* work) {
 bool makeFile() {
     Block own, heap;
     g_wrong = WRONG_OTHER;
-    if (!allocateMore(own, "StartScreenPlusPicture", kOwnPictureSize + kPictureWork)) {
+    if (!allocate(own, "StartScreenPlusPicture", kOwnPictureSize + kPictureWork)) {
         g_wrong = WRONG_MEMORY;
         logLine("own picture: no memory (0x%08X)", (unsigned)own.uid);
         return false;
@@ -412,7 +423,7 @@ bool makeFile() {
     static const int kSizes[] = {10 << 20, 8 << 20, 6 << 20};
     int size = 0;
     for (int i = 0; i < 3 && !size; i++)
-        if (allocateMore(heap, "StartScreenPlusDecode", kSizes[i])) size = kSizes[i];
+        if (allocate(heap, "StartScreenPlusDecode", kSizes[i])) size = kSizes[i];
     bool ok = false;
     if (size) {
         uint32_t object[kHeapObject / 4];
@@ -584,6 +595,7 @@ void failed(uint32_t wrong) {
 }
 
 void openList() {
+    if (moreMemory() < 0) return failed(WRONG_MEMORY);  // as Sony's page then
     sceClibMemset(&g_info, 0, sizeof(g_info));
     scePhotoImportDialogParamInit(&g_param);
     // As Sony's Settings app sets them.
@@ -639,7 +651,8 @@ void workDone(OwnPictureResult result) {
 void tick(void*) {
     switch (state()) {
         case WAITING:
-            if (--g_ticks < 0) openList();
+            // (The page's own pictures are left first: their working memory is given back.)
+            if (--g_ticks < 0 && (picturePageStill() || g_ticks < -300)) openList();
             break;
         case OPEN: {
             const int s = dialog<int (*)()>(DLG_STATUS)();
@@ -660,6 +673,7 @@ void tick(void*) {
 
 }  // namespace
 
+bool ownPicturePicking() { return state() != IDLE; }
 bool ownPicturePick(int frames, void (*done)(OwnPictureResult result, void* arg), void* arg) {
     int idle = IDLE;
     if (!done || !__atomic_compare_exchange_n(&g_state, &idle, WORKING, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
@@ -674,6 +688,15 @@ bool ownPicturePick(int frames, void (*done)(OwnPictureResult result, void* arg)
     setState(WAITING);
     paf<void (*)(void (*)(void*), void*)>(CALLS_ADD)(tick, NULL);
     return true;
+}
+
+int sonysPhotoMemory(int (*ask)(int, int), int size, int unknown) {
+    if (size != kPhotoMemory) return ask(size, unknown);
+    const bool there = g_photoMemory.there();
+    const int before = memoryLeft(), rc = g_photoMemory.have([=] { return ask(size, unknown); });
+    logLine("own picture: Sony's page asks for its 8 MB: %s (0x%08X), %d KB left, %d before", there ? "there already" : "new", (unsigned)rc,
+            memoryLeft(), before);
+    return rc;
 }
 
 void sonysWait(bool on) {

@@ -261,6 +261,17 @@ int main(int argc, char** argv) {
         CHECK(tries <= 60, "%d x %d: no end to the sizes", w, h);
         if (g_wrong > 20) break;
     }
+    // The 8 MB: asked for once, whichever page asks first and however often; again after a no.
+    for (int first = 0; first < 3; first++) {
+        PhotoMemory m;
+        int asked = 0;
+        const auto no = [&] { return asked++, (int)0x80800001; };
+        const auto yes = [&] { return asked++, 0; };
+        for (int i = 0; i < first; i++) CHECK(m.have(no) < 0 && !m.there(), "8 MB: there after a no");
+        for (int i = 0; i < 4; i++) CHECK(m.have(yes) == 0 && m.there(), "8 MB: not there after a yes");
+        CHECK(m.have(no) == 0, "8 MB: asked for again though there");
+        CHECK(asked == first + 1, "8 MB: asked for %d times, not %d", asked, first + 1);
+    }
     if (!g_wrong) printf("own picture: %d pictures made and read back, all as they should be\n", made);
     return g_wrong != 0;
 }

@@ -27,6 +27,14 @@ int passTime(unsigned us);
 inline int sceKernelGetThreadId() { return 1; }
 int g_priority = 191;
 inline int sceKernelChangeThreadPriority(int, int p) { return g_priority = p, 0; }
+// The notification (src/song_notice.cpp), counted.
+int g_notices, g_noticeKind;
+char g_noticeTitle[256];
+void songNoticePost(int kind, const char* title) {
+    g_notices++;
+    g_noticeKind = kind;
+    snprintf(g_noticeTitle, sizeof(g_noticeTitle), "%s", title);
+}
 #include "music_import.cpp"
 #undef sceKernelDelayThread
 
@@ -195,6 +203,7 @@ int sceIoMkdir(const char* path, int) {
 int sceIoRemove(const char* path) {
     if (!g_files.count(path)) return kNotThere;
     before();
+    if (g_space >= 0) g_space += (long)g_files[path].size();  // as a card gives it back
     g_files.erase(path);
     after();
     return 0;
@@ -248,6 +257,10 @@ int sceAppMgrGetRunningAppIdListForShell(SceInt32* ids, int) {
     return n;
 }
 SceUID sceAppMgrGetProcessIdByAppIdForShell(SceInt32 id) { return 100 + id; }
+int sceAppMgrGetDevInfo(const char*, uint64_t* size, uint64_t* left) {
+    *size = 1ull << 34, *left = g_space < 0 ? 1ull << 33 : (uint64_t)g_space;
+    return 0;
+}
 int sceAppMgrGetNameById(SceUID pid, char* name) {
     strcpy(name, pid == 101 ? "NPXS10009" : pid == 102 ? "YTMV00001" : pid == 104 ? "BACK00001" : "PCSF00001");
     return 0;
@@ -787,6 +800,7 @@ void (*g_happens)(int second);
 
 // What the thread did from the Vita's start, each second given to happens first.
 void live(int seconds, void (*happens)(int)) {
+    g_notices = 0;
     g_second = g_cardUses = 0;
     g_until = seconds;
     g_happens = happens;
@@ -809,6 +823,7 @@ void thread() {
     });
     check(s_at60 == 0, "the card was used in the first minute");
     check(g_asks == 1, "a download from before the start");
+    check(g_notices == 1 && !strcmp(g_noticeTitle, "First"), "its notification, once");
     check(g_cardUses == s_atClosed, "the card was used with the app closed and nothing to do");
     whole("the first look");
     // No downloads at all: the same.
@@ -817,6 +832,7 @@ void thread() {
         if (s == 90) s_atClosed = g_cardUses;
     });
     check(s_atClosed > 0 && g_cardUses == s_atClosed && !g_asks, "no downloads: it went on looking");
+    check(!g_notices, "no downloads: no notification");
     // Opened later: a download is added within seconds, the last one as the app closes too.
     newVita();
     live(1000, [](int s) {
@@ -844,6 +860,7 @@ void thread() {
         if (s == 215) check(filesOf(B) == 1 && filesOf(C) == 1, "two more as the app closed");
     });
     whole("an app's background part");
+    check(g_notices == 2 && !strcmp(g_noticeTitle, "Third"), "two at once: one notification, the last one's");
     check(g_priority == kLowest, "left at its working priority");
     // Little memory left in SceShell: slower, not never.
     newVita();
@@ -870,10 +887,44 @@ void thread() {
     download(A, "First");
     g_appOpen = false;
     g_answer = EXPORT_NO_SPACE;
+    g_notices = 0;
     live(4000, [](int s) {
-        if (s == 2000) check(g_asks > 3 && g_asks < 12, "a full card: tried " + std::to_string(g_asks) + " times"), g_answer = 0;
+        if (s == 2000) {
+            check(g_asks > 3 && g_asks < 12, "a full card: tried " + std::to_string(g_asks) + " times"), g_answer = 0;
+            check(g_notices == 1 && g_noticeKind == NOTICE_CARD_FULL && !strcmp(g_noticeTitle, "First"), "a full card: said once");
+        }
     });
+    check(g_notices == 2 && g_noticeKind == NOTICE_ADDED, "room again: said to be added");
     whole("room again, the app closed");
+    // No room for the song's own file, then a full list: each said once, and again after a song has gone in.
+    newVita();
+    g_appOpen = true;
+    g_notices = 0;
+    g_space = 3000;
+    live(9000, [](int s) {
+        if (s == 100) download(A, "First");
+        if (s == 2000) check(g_notices == 1 && g_noticeKind == NOTICE_CARD_FULL, "no room: said once, not " + std::to_string(g_notices)), g_space = -1, g_answer = EXPORT_FULL_LIST;
+        if (s == 5000) check(g_notices == 2 && g_noticeKind == NOTICE_LIST_FULL, "a full list: said once, not " + std::to_string(g_notices)), g_answer = 0;
+        if (s == 7000) check(g_notices == 3 && g_noticeKind == NOTICE_ADDED, "added"), g_answer = EXPORT_NO_SPACE, download(B, "Second");
+    });
+    check(g_notices == 4 && g_noticeKind == NOTICE_CARD_FULL && !strcmp(g_noticeTitle, "Second"), "full again after a song: said again");
+    g_answer = 0;
+    // A song too long for what is left, though that alone is no full card: said too.
+    newVita();
+    g_fullTold = 0;  // (another Vita: nothing said on it yet)
+    g_notices = 0;
+    const long kMb = 1024 * 1024;
+    g_space = 17 * kMb;
+    live(4000, [](int sec) {
+        if (sec != 100) return;
+        download(A, "A long mix");
+        Str& aac = g_files[kFolder + "downloads/" + A + ".aac"];
+        const Str one = aac;
+        while (aac.size() < 20u * 1024 * 1024) aac += one;
+    });
+    check(g_notices == 1 && g_noticeKind == NOTICE_CARD_FULL && !strcmp(g_noticeTitle, "A long mix"), "no room for a long song: said once, not " + std::to_string(g_notices));
+    check(g_space > 17 * kMb - 4096, "and what was made of it gone");
+    g_space = -1;
     g_appOpen = true;
 }
 

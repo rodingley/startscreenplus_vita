@@ -732,7 +732,7 @@ int readTable(const HomeFile& db, const char* name, uint8_t* work, RowFn fn, voi
 }
 
 struct Titled {
-    const char* picture;
+    const char* theme;
     char* package;  // NULL: not asked for
     int packageRoom;
     int language;
@@ -742,17 +742,22 @@ struct Titled {
 int titleRow(const Col* c, int n, void* arg) {  // id, 3 files, contentVer, lastModifiedTime, size, type, titleDefault, ...
     Titled& t = *(Titled*)arg;
     // Its folder is its id: ux0:theme/<content id> or ux0:customtheme/<name>.
+    static const char kStore[] = "ux0:theme/", kUnlocked[] = "ur0:shell/theme";
     if (n < 9 || c[0].type < 13 || !(c[0].type & 1) || !c[0].len) return 0;
     for (uint32_t i = 0; i < c[0].len; i++)
-        if (!t.picture[i] || (uint8_t)t.picture[i] != c[0].data[i]) return 0;
-    if (t.picture[c[0].len] != '/') return 0;
+        if (!t.theme[i] || (uint8_t)t.theme[i] != c[0].data[i]) return 0;
+    if (t.theme[c[0].len]) return 0;
     if (t.package && c[1].type >= 13 && (c[1].type & 1) && c[1].len) {
         // A file in that folder, or a whole path. (An overlong one: none.)
         bool whole = false;
         for (uint32_t i = 0; i < c[1].len; i++) whole = whole || c[1].data[i] == ':';
-        const uint32_t dir = whole ? 0 : c[0].len + 1;
+        const bool store = c[0].len > sizeof(kStore) - 1 && !memcmp(t.theme, kStore, sizeof(kStore) - 1);
+        const uint32_t folder = store ? sizeof(kUnlocked) - 1 : c[0].len, dir = whole ? 0 : folder + 1;
         if (dir + c[1].len < (uint32_t)t.packageRoom) {
-            memcpy(t.package, t.picture, dir);
+            if (dir) {
+                memcpy(t.package, store ? kUnlocked : t.theme, folder);
+                t.package[folder] = '/';
+            }
             memcpy(t.package + dir, c[1].data, c[1].len);
             t.package[dir + c[1].len] = 0;
         }
@@ -783,9 +788,9 @@ int homeReadPage(const HomeFile& db, int pageNo, uint8_t* work, HomePage* page) 
     return readTable(db, "tbl_appinfo_page", work, findRow, &w);
 }
 
-int homeReadTitle(const HomeFile& db, const char* picture, int language, uint8_t* work, uint16_t* title, int room, char* package,
+int homeReadTitle(const HomeFile& db, const char* theme, int language, uint8_t* work, uint16_t* title, int room, char* package,
                   int packageRoom) {
-    Titled t = {picture, package, packageRoom, language, title, room, 0};
+    Titled t = {theme, package, packageRoom, language, title, room, 0};
     title[0] = 0;
     if (package) package[0] = 0;
     const int r = readTable(db, "tbl_theme", work, titleRow, &t);

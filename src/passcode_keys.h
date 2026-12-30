@@ -2,7 +2,8 @@
 
 #include <stdint.h>
 
-// The passcode screen's keypad in Sony's dark key, as the panels are: which buttons it has and when it wears it (wallpaper_passcode.cpp). Apart
+// The passcode screen's keypad with the panels' buttons (or Sony's dark key): which keys it
+// has and when it wears them (wallpaper_passcode.cpp). Apart
 // from PAF, so tests/keys runs it on every keypad in every firmware's own
 // ime_plugin.
 //
@@ -15,7 +16,7 @@
 // and its press are apart from its picture.
 //
 // A pressed key's glow is a picture too, given by the key's code as each press begins
-// (0x81016704). On the dark keys it is the glow of impose_plugin's previous, play and
+// (0x81016704). On those keys it is the glow of impose_plugin's previous, play and
 // next (their style 0x0657A539): white, divided 3x3, added. PAF draws it 7 further out
 // than its size on each side (the picture's margins), and on those buttons its size is
 // the button's body, 106 x 46; a key is 320 x 80 with its body 5 in from each side.
@@ -43,6 +44,27 @@ inline bool isPasscodeKeypad(const KeySeen* k, int n) {
                                                               : -1;
         if (bit < 0 || (seen >> bit & 1)) return false;
         seen |= 1u << bit;
+    }
+    return true;
+}
+
+// What a widget draws, in the order it is drawn (libpaf, 3.65: Widget::OnDraw 0x154A4C): three
+// words each, the last with the number PAF knows it by (GetDrawObj, 0x15F7F2). Everything in
+// PAF finds one by that number, so where it is in the list is only what is on top.
+typedef uint32_t Drawn[3];
+inline uint32_t drawnNumber(const Drawn& d) { return d[2] << 0x15 >> 0x18; }
+// under is drawn before over, each in the other's place if it was after. False if one isn't there.
+inline bool drawUnder(Drawn* all, uint32_t n, uint32_t under, uint32_t over) {
+    uint32_t u = n, o = n;
+    for (uint32_t i = 0; i < n; i++) {
+        if (u == n && drawnNumber(all[i]) == under) u = i;
+        if (o == n && drawnNumber(all[i]) == over) o = i;
+    }
+    if (u == n || o == n) return false;
+    for (int k = 0; k < 3 && u > o; k++) {
+        const uint32_t was = all[u][k];
+        all[u][k] = all[o][k];
+        all[o][k] = was;
     }
     return true;
 }

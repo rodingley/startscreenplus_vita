@@ -69,14 +69,96 @@
   "at": "0x6ED0"
  },
  {
-  "what": "PlaneObj: SetSize's slot (a key's glow)",
+  "what": "PlaneObj: SetSize's slot (a key's picture and glow)",
   "same": "ScePaf",
   "file": "src/wallpaper_passcode.cpp",
-  "code": "\\*\\)plane\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "code": "SetSizeFn\\*\\)\\*\\(const uint32_t\\*\\)o\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
   "slot": [
    "0x2E37C0",
    "0x833EE"
   ]
+ },
+ {
+  "what": "PlaneObj: SetColor's slot (a key's sign)",
+  "same": "ScePaf",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "ObjColorFn\\*\\)\\*\\(const uint32_t\\*\\)o\\)\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "slot": [
+   "0x2E37C0",
+   "0x1EFB4C"
+  ]
+ },
+ {
+  "what": "PlaneObj: its size (a key's picture)",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "\\(uint32_t\\)first \\+ (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "ScePaf",
+  "from": "0x833EE",
+  "at": "0x833EE"
+ },
+ {
+  "what": "widget: what it draws",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "\\(uint32_t\\)part \\+ (0x24C)\\)",
+  "module": "ScePaf",
+  "from": "0x15F7F2",
+  "at": "0x15F7FC"
+ },
+ {
+  "what": "widget: how many it draws",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "\\(uint32_t\\)part \\+ (0x250)\\)",
+  "module": "ScePaf",
+  "from": "0x15F7F2",
+  "at": "0x15F7F4"
+ },
+ {
+  "what": "widget: its colour",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "\\(uint32_t\\)part \\+ (0x1B0)\\)",
+  "module": "ScePaf",
+  "from": "0x152D58",
+  "at": "0x152DBC"
+ },
+ {
+  "what": "widget: its Environment",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "\\(uint32_t\\)g_keys\\[0\\] \\+ (0x[0-9A-Fa-f]+|\\d+)\\)",
+  "module": "ScePaf",
+  "from": "0x151A8E",
+  "at": "0x151A92"
+ },
+ {
+  "what": "Environment: the D-pad's outline",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "kOutlines\\[2\\] = \\{(0x[0-9A-Fa-f]+|\\d+),",
+  "module": "ScePaf",
+  "from": "0x13D20A",
+  "at": "0x13D242"
+ },
+ {
+  "what": "Environment: the other outline",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "kOutlines\\[2\\] = \\{0x160, (0x[0-9A-Fa-f]+|\\d+)\\}",
+  "module": "ScePaf",
+  "from": "0x13D20A",
+  "at": "0x13D24A"
+ },
+ {
+  "what": "the outline: its colour",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "kOutlineColour = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "ScePaf",
+  "from": "0x141E92",
+  "at": "0x14268C"
+ },
+ {
+  "what": "the outline: its button's state, as last seen",
+  "file": "src/wallpaper_passcode.cpp",
+  "code": "kOutlineState = (0x[0-9A-Fa-f]+|\\d+)",
+  "module": "ScePaf",
+  "from": "0x141E92",
+  "at": "0x1427BE"
  },
  {
   "what": "ime_plugin's key: its glow is added",
@@ -85,6 +167,15 @@
   "at": "0x7B42",
   "to": "0x7B54",
   "value": "2"
+ },
+ {
+  "what": "PlaneObj: how it is drawn (the light of what is pressed)",
+  "file": "src/theme_colours.h",
+  "code": "\\(char\\*\\)obj \\+ (0x30)\\)",
+  "module": "SceImePlugin",
+  "from": "0x7B12",
+  "at": "0x7B4C",
+  "to": "0x7B54"
  },
  {
   "what": "ime_plugin's key: a press sets its glow's size",
@@ -163,6 +254,14 @@
   "from": "0x429B20",
   "at": "0x429CC6",
   "to": "0x429F18"
+ },
+ {
+  "what": "theme: a new notification's glow",
+  "file": "src/notify_panel.cpp",
+  "code": "\\(const uint8_t\\*\\)theme\\)\\[(0x[0-9A-Fa-f]+|\\d+) \\+ i\\]",
+  "module": "SceShell",
+  "from": "0x15BB2A",
+  "at": "0x15BB62"
  },
  {
   "what": "theme: the notifications' border (0x340 + 4)",
@@ -840,6 +939,14 @@
   "module": "SceMusicBrowser",
   "from": "0x4BB12",
   "at": "0x4BB4C"
+ },
+ {
+  "what": "music status: the player has something to say",
+  "file": "src/main.cpp",
+  "code": "(?:rcS >= 0 && |knows \\? |takeSaid\\()st\\[(0x[0-9A-Fa-f]+|\\d+) / 4\\]",
+  "module": "SceShell",
+  "from": "0x20B9A4",
+  "at": "0x20BA3C"
  },
  {
   "what": "music song: its size",
