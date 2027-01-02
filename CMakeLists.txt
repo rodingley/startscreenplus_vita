@@ -7,7 +7,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "toolchain")
 endif()
 
-project(StartScreenPlus VERSION 2.2 LANGUAGES C CXX ASM)
+project(StartScreenPlus VERSION 2.2.1 LANGUAGES C CXX ASM)
 include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 
 add_executable(StartScreenPlus src/main.cpp src/cover_image.cpp src/notify_panel.cpp src/peel.cpp src/updater.cpp src/migrate.cpp src/config_edit.cpp
@@ -68,16 +68,25 @@ add_custom_target(check_calls ALL
 # for every other app too (tests/hooks). make fails if something does.
 add_custom_target(check_hooks ALL COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/hooks/check_hooks.py ${CMAKE_SOURCE_DIR}/src VERBATIM)
 
+# The tests below run on this computer.
+find_program(HOST_CXX NAMES c++ clang++ g++ NO_CMAKE_FIND_ROOT_PATH)
+if(NOT HOST_CXX)
+    message(FATAL_ERROR "No C++ compiler for this computer, for the tests that run on it")
+endif()
+
+# Every make: an update is only installed when it came down whole: the updater's
+# own download code, built for this computer and given one cut at every length
+# (tests/updates). make fails if one would be installed.
+add_custom_target(check_updates ALL
+    COMMAND python3 -B ${CMAKE_SOURCE_DIR}/tests/updates/check_download.py ${CMAKE_SOURCE_DIR}/src/updater.cpp ${HOST_CXX}
+    VERBATIM)
+
 # Every make: the change Start Screen Plus makes to taiHEN's config.txt when
 # it moves a Start Screen Music user over (src/config_edit.cpp) runs on the
 # user's own file, so it is built for this computer and run on real-looking
 # configs and 40000 made-up and damaged ones (tests/migrate), each checked
 # byte for byte and as taiHEN's own parser reads it. make fails if one comes
 # out wrong.
-find_program(HOST_CXX NAMES c++ clang++ g++ NO_CMAKE_FIND_ROOT_PATH)
-if(NOT HOST_CXX)
-    message(FATAL_ERROR "No C++ compiler for this computer, for the config.txt test (tests/migrate)")
-endif()
 set(MIGRATE_TEST ${CMAKE_CURRENT_BINARY_DIR}/test_config_edit)
 set(TAIHEN_PARSER ${CMAKE_SOURCE_DIR}/tests/migrate/taihen-parser)
 add_custom_command(OUTPUT ${MIGRATE_TEST}
@@ -343,6 +352,10 @@ if(FIRMWARE_CHECK)
                 --elf ${CMAKE_CURRENT_BINARY_DIR}/StartScreenPlus.velf --battery
         VERBATIM)
     add_dependencies(check_firmwares StartScreenPlus-velf)
+    # The project's own files: nothing left over, and no mistake made before (the shared check).
+    add_custom_target(check_project ALL
+        COMMAND python3 -B ${FIRMWARE_TOOLS}/check_project.py --project ${CMAKE_SOURCE_DIR}
+        VERBATIM)
 endif()
 
 # make release: the plugin into release/, the copy the updater downloads

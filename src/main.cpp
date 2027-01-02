@@ -2192,12 +2192,14 @@ void onHold(int32_t type, paf::ui::Handler* button, paf::ui::Event*, void* data)
 // ── The song's time ─────────────────────────────────────────────────────────
 // As the Music app shows it: played /length, on a line under the title and
 // artist. In the panel's colour (white, or a theme's notification text
-// colour), not the Music app's green: the played time bright, the length
-// dimmer, as the artist line is. The line is the artist line of a second Music row of the quick
+// colour), not the Music app's green: the played time bright, the length in
+// the artist line's grey. The line is the artist line of a second Music row of the quick
 // menu's, the rest of that row hidden: Sony's own text.
 paf::ui::Widget* g_timeLine;
 const float kTimeY = 146;  // panel units, like the title (74) and artist (110)
-const float kTimeDimmed = 0.6f, kTimeLineAlpha = 0.8f;  // the length's, of a line Sony draws at 80%
+// The panel's one grey, Sony's: style_album (impose_plugin 0x605CCA82) has the line at 80%
+// and its letters at 80% again. The artist's, the length's, and shuffle's and repeat's when off.
+const float kGreyLine = 0.8f, kGreyLetters = 0.8f;
 
 void showTime(const Now& n) {
     if (!g_timeLine) return;
@@ -2215,7 +2217,7 @@ void showTime(const Now& n) {
     }
     setLine(g_timeLine, 2, text);
     if (g_pafOpt[OPT_TEXT_STYLE].fn && played) {
-        static const float dim[4] __attribute__((aligned(16))) = {1, 1, 1, kTimeDimmed};
+        static const float dim[4] __attribute__((aligned(16))) = {1, 1, 1, kGreyLetters};
         static const float bright[4] __attribute__((aligned(16))) = {1, 1, 1, 1};
         const TextStyleFn style = (TextStyleFn)g_pafOpt[OPT_TEXT_STYLE].fn;
         style(g_timeLine, 2 /* colour */, 0, sceClibStrnlen(text, sizeof(text)), dim);
@@ -2225,20 +2227,19 @@ void showTime(const Now& n) {
 
 // ── The panel's colours ─────────────────────────────────────────────────────
 // Without a custom theme: white parts, and the lines in the quick menu's own
-// colours (title 85%, artist 80% white, impose_plugin's styles). With one:
-// as Sony's notification rows take the theme, every word and part in its
-// notification text colour (the cover square aside).
+// colours (title 85% white, artist in the grey, impose_plugin's styles). With
+// one: as Sony's notification rows take the theme, every word and part in its
+// notification text colour (the cover square aside), as strong as without one.
 paf::ui::Widget *g_buttons[3], *g_icons[4];
 const uint32_t kSpeakers[2] = {0xF3B49B81, 0x078CC968};  // the bar's two speaker planes
 
-// Shuffle's and repeat's pictures, in the panel's ink: on as it is, off dimmed as the
-// song's length is beside the time played.
+// Shuffle's and repeat's pictures, in the panel's ink: on as it is, off in the grey.
 paf::ui::Widget *g_modeButtons[kModes], *g_modeIcons[kModes];
 int g_modeShown[kModes];  // what each shows, -1 nothing yet
 
 void inkMode(int i) {
     if (!g_modeIcons[i] || g_modeShown[i] < 0) return;
-    const float a = modeOn(i, g_modeShown[i]) ? 1 : kTimeDimmed * kTimeLineAlpha;
+    const float a = modeOn(i, g_modeShown[i]) ? 1 : kGreyLine * kGreyLetters;
     setV4(PAF_SET_COLOR, 0x10001, g_modeIcons[i], g_ink[0], g_ink[1], g_ink[2], g_ink[3] * a);
 }
 
@@ -2276,9 +2277,10 @@ void applyInk() {
         }
     }
     if (themed) {
-        paf::ui::Widget* const lines[3] = {g_titleLine, g_artistLine, g_timeLine};
-        for (int i = 0; i < 3; i++)
-            if (lines[i]) setInk(lines[i]);
+        if (g_titleLine) setInk(g_titleLine);
+        paf::ui::Widget* const grey[2] = {g_artistLine, g_timeLine};
+        for (int i = 0; i < 2; i++)
+            if (grey[i]) setV4(PAF_SET_COLOR, 0x10001, grey[i], g_ink[0], g_ink[1], g_ink[2], g_ink[3] * kGreyLine);
     }
 }
 
@@ -2758,8 +2760,7 @@ bool addPanel(paf::ui::Widget* page) {
     g_titleLine = part(kTitle);
     g_artistLine = part(kArtist);
     g_wordsSet = false;
-    // To the panel's right edge; in the quick menu's own colours (title 85%,
-    // artist 80% white, impose_plugin's styles).
+    // To the panel's right edge; in the quick menu's own colours (impose_plugin's styles).
     if (g_titleLine) setSize(g_titleLine, 334, 40);
     if (g_artistLine) setSize(g_artistLine, 334, 40);
     g_playIcon = part(kPlayIcon);
